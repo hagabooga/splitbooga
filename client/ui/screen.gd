@@ -1,0 +1,169 @@
+class_name Screen
+extends ScrollContainer
+## Base for every screen. The shell (app_ui.gd) sets `app` and `nav`, adds
+## the screen to the tree, then calls build() once. refresh() runs when local
+## data changes (edits, sync) and when the screen is shown again after a pop.
+
+var app: ClientApp
+var nav: Node   # the shell: push(), pop(), pop_to_root(), replace(), update_bar()
+var title := ""
+var body: VBoxContainer
+var _error: Label
+
+
+func _init() -> void:
+	horizontal_scroll_mode = SCROLL_MODE_DISABLED
+	size_flags_vertical = SIZE_EXPAND_FILL
+	size_flags_horizontal = SIZE_EXPAND_FILL
+	var pad := MarginContainer.new()
+	pad.size_flags_horizontal = SIZE_EXPAND_FILL
+	for side in ["left", "right", "top", "bottom"]:
+		pad.add_theme_constant_override("margin_" + side, 16)
+	add_child(pad)
+	body = VBoxContainer.new()
+	body.size_flags_horizontal = SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 12)
+	pad.add_child(body)
+
+
+## Build the UI (called once, after app/nav are set and the node is in the tree).
+func build() -> void:
+	pass
+
+
+## Local data changed, or the screen became visible again.
+func refresh() -> void:
+	pass
+
+
+## Optional top-bar button: {"text": String, "fn": Callable}, or {}.
+func action() -> Dictionary:
+	return {}
+
+
+func ledger() -> Ledger:
+	return app.ledger
+
+
+func clear(c: Node) -> void:
+	for ch in c.get_children():
+		c.remove_child(ch)
+		ch.queue_free()
+
+
+## An error label placed where it's called; show_error() writes to it.
+func error_slot() -> Label:
+	_error = UiKit.label("", 15, UiKit.DANGER)
+	return _error
+
+
+func show_error(text: String) -> void:
+	if _error and is_instance_valid(_error):
+		_error.text = text
+
+
+## Rebuilds `c` with `fill` while keeping the scroll position.
+func rebuild(c: Node, fill: Callable) -> void:
+	var keep := scroll_vertical
+	clear(c)
+	fill.call(c)
+	set_deferred("scroll_vertical", keep)
+
+
+func confirm(title_text: String, message: String, ok_text: String, on_ok: Callable) -> void:
+	var dlg := ConfirmationDialog.new()
+	dlg.title = title_text
+	dlg.dialog_text = message
+	dlg.ok_button_text = ok_text
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(320, 0)
+	dlg.confirmed.connect(on_ok)
+	dlg.visibility_changed.connect(func():
+		if not dlg.visible:
+			dlg.queue_free())
+	add_child(dlg)
+	dlg.popup_centered()
+
+
+## A confirmation that needs `must_type` typed in (ignoring case and spaces
+## at the ends) before its button works: for actions that can't be taken back
+## lightly, and immune to an accidental double tap.
+func confirm_typed(title_text: String, message: String, must_type: String, ok_text: String, on_ok: Callable) -> void:
+	var dlg := ConfirmationDialog.new()
+	dlg.title = title_text
+	dlg.ok_button_text = ok_text
+	dlg.min_size = Vector2i(320, 0)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	var msg := UiKit.label(message, 16)
+	msg.custom_minimum_size.x = 300
+	col.add_child(msg)
+	var edit := UiKit.line_edit("Type it here")
+	col.add_child(edit)
+	dlg.add_child(col)
+	var ok := dlg.get_ok_button()
+	UiKit.style_danger(ok)
+	ok.disabled = true
+	var wanted := loose_text(must_type)
+	UiKit.on_text_change(edit, func(t: String): ok.disabled = loose_text(t) != wanted)
+	dlg.confirmed.connect(func():
+		if loose_text(edit.text) == wanted:
+			on_ok.call())
+	dlg.visibility_changed.connect(func():
+		if not dlg.visible:
+			dlg.queue_free())
+	add_child(dlg)
+	dlg.popup_centered()
+
+
+## For comparing typed text: lower case, spaces at the ends dropped, runs of
+## spaces (including a phone keyboard's non-breaking ones) as one.
+static func loose_text(s: String) -> String:
+	var words := s.replace(char(0xA0), " ").to_lower().split(" ", false)
+	return " ".join(words)
+
+
+## Human message for a Ledger/ClientApp error code.
+static func friendly(code: String) -> String:
+	match code:
+		"offline":
+			return "You're offline. This needs a connection."
+		"bad_email":
+			return "That doesn't look like an email address."
+		"already_in_group":
+			return "That person is already in this group."
+		"has_balance":
+			return "They still owe or are owed money in this group. Settle up first."
+		"google_not_configured":
+			return "Google sign-in isn't configured on the server."
+		"not_a_member":
+			return "You're not a member of this group."
+		"bad_members":
+			return "Pick two different people."
+		"amount_out_of_range":
+			return "Enter an amount."
+		"group_full":
+			return "This group has reached its member limit."
+		"quota_exceeded":
+			return "You've reached your photo storage limit."
+		"rate_limited":
+			return "Too many requests. Please wait a moment."
+		"forbidden", "unknown_scope":
+			return "You no longer have access to that group."
+		"unknown_member":
+			return "Someone in this change is no longer in the group."
+		"bad_username":
+			return "That username isn't allowed. " + Schema.USERNAME_RULES
+		"username_taken":
+			return "That username is taken. Try another one."
+		"unknown_user", "bad_user":
+			return "That account wasn't found. Search for them again."
+		"email_not_supported":
+			return "Add people by their username (update the app)."
+		"owner_only":
+			return "Only the person who created this group can do that."
+	if code.begins_with("bad_email:"):
+		return "\"%s\" doesn't look like an email address." % code.substr(10)
+	if code.begins_with("name:") or code.begins_with("description:"):
+		return "Please fill in a name."
+	return "Something went wrong (%s)." % code

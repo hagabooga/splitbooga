@@ -1,0 +1,36 @@
+# Godot 4+ specific ignores (.godot/ also holds export credentials: keystore passwords)
+.godot/
+/android/
+
+# Export output (also contains the generated privacy page with your contact email)
+/build/
+
+# ---- Secrets: never commit these ----------------------------------------
+# Hosting settings: Google client secret, DuckDNS token, backup password,
+# notification signing key, contact email. Commit settings.env.example instead.
+/settings.env
+*.env
+.env.*
+# Loose copies of Google OAuth credentials
+oauth.*
+client_secret*.json
+# Private keys, certificates' keys and app-signing keystores (Android)
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+# Backups (encrypted, but they are everyone's data) and logs
+/backups/
+*.sbk
+*.log
+
+# ---- Downloaded tools, local settings, temp files --------------------------
+/tools/caddy/
+.claude/settings.local.json
+.vscode/
+# Windows temp copies (e.g. of a DLL the Godot editor has open)
+*.tmp
+*.TMP

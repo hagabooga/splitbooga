@@ -1,0 +1,25 @@
+# systemd unit for the splitbooga backend (Linux "Dedicated Server" export).
+#   sudo useradd --system --home /var/lib/splitbooga splitbooga
+#   sudo mkdir -p /opt/splitbooga /var/lib/splitbooga && sudo chown splitbooga /var/lib/splitbooga
+#   copy build/server/* to /opt/splitbooga, the env file to /etc/splitbooga.env (chmod 600)
+#   sudo cp splitbooga.service /etc/systemd/system/ && sudo systemctl enable --now splitbooga
+
+[Unit]
+Description=splitbooga server (Godot headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=splitbooga
+WorkingDirectory=/opt/splitbooga
+# GOOGLE_CLIENT_ID=...   GOOGLE_CLIENT_SECRET=...   PUBLIC_URL=https://splitbooga.example.com
+EnvironmentFile=/etc/splitbooga.env
+ExecStart=/opt/splitbooga/splitbooga_server.x86_64 --headless -- --server --bind=127.0.0.1 --data=/var/lib/splitbooga
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/splitbooga /home/splitbooga
+
+[Install]
+WantedBy=multi-user.target

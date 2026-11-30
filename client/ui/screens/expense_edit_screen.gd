@@ -1,0 +1,375 @@
+class_name ExpenseEditScreen
+extends Screen
+## Add or edit an expense: amount + currency, who paid (one or several
+## people), how it's split (equally / exact amounts / percentages / shares),
+## date, category, notes and an optional receipt photo. A live summary shows
+## each person's share or what doesn't add up yet.
+
+const METHODS := ["equal", "exact", "percent", "shares"]
+const METHOD_LABELS := ["Split equally", "Exact amounts", "Percentages", "Shares"]
+
+var scope := ""
+var expense_id := ""   # "" = new expense
+
+var _members: Array = []
+var _desc: LineEdit
+var _amount: LineEdit
+var _currency: OptionButton
+var _date: LineEdit
+var _repeat: OptionButton   # new expenses only
+var _category: OptionButton
+var _payer: OptionButton
+var _payer_box: VBoxContainer
+var _payer_edits := {}      # member_id -> LineEdit
+var _method: OptionButton
+var _split_box: VBoxContainer
+var _split_inputs := {}     # member_id -> CheckBox | LineEdit
+var _summary: Label
+var _notes: TextEdit
+var _receipt: Variant = null
+var _receipt_box: VBoxContainer
+var _picker: ImagePicker
+var _orig: Dictionary = {}  # the row being edited
+
+
+static func make(p_scope: String, p_expense_id: String = "") -> ExpenseEditScreen:
+	var s := ExpenseEditScreen.new()
+	s.scope = p_scope
+	s.expense_id = p_expense_id
+	return s
+
+
+func build() -> void:
+	var l := ledger()
+	_orig = app.store.get_row(expense_id) if expense_id != "" else {}
+	var fin: Variant = Merge.value(_orig, "fin") if not _orig.is_empty() else null
+	var g := l.group(scope)
+	title = "Edit expense" if expense_id != "" else "Add expense"
+	_members = l.members_for_edit(scope, fin)
+	var mine := l.my_member_id(scope)
+	var cur: String = fin.currency if fin else str(Merge.value(g, "default_currency"))
+
+	_desc = UiKit.line_edit("What was it? e.g. Dinner, Taxi", str(Merge.value(_orig, "description")) if not _orig.is_empty() else "")
+	body.add_child(UiKit.field("Description", _desc))
+
+	_amount = UiKit.amount_edit("0.00", Money.to_input_text(fin.amount, cur) if fin else "")
+	_currency = UiKit.currency_option(cur)
+	_currency.custom_minimum_size.x = 130
+	body.add_child(UiKit.field("Amount", UiKit.hrow([UiKit.expand(_amount), _currency])))
+
+	_date = UiKit.line_edit("YYYY-MM-DD", str(Merge.value(_orig, "date")) if not _orig.is_empty() else Schema.today())
+	var cat := str(Merge.value(_orig, "category")) if not _orig.is_empty() else ""
+	_category = UiKit.option(UiKit.CATEGORIES, maxi(0, UiKit.CATEGORIES.find(cat)))
+	body.add_child(UiKit.hrow([UiKit.expand(UiKit.field("Date", _date)), UiKit.expand(UiKit.field("Category", _category))]))
+	if expense_id == "":
+		_repeat = UiKit.option(["Doesn't repeat", "Every week", "Every month", "Every year"], 0)
+		body.add_child(UiKit.field("Repeat (added again automatically from the date above)", _repeat))
+
+	# ---- who paid
+	_payer = OptionButton.new()
+	_payer.custom_minimum_size.y = 48
+	for i in _members.size():
+		_payer.add_item(_name(_members[i].id), i)
+	_payer.add_item("Several people…", _members.size())
+	_payer_box = VBoxContainer.new()
+	_payer_box.add_theme_constant_override("separation", 6)
+	for m in _members:
+		var e := UiKit.amount_edit("0.00")
+		e.custom_minimum_size.x = 140
+		UiKit.on_text_change(e, func(_t): _update_summary())
+		_payer_edits[m.id] = e
+		_payer_box.add_child(UiKit.hrow([UiKit.expand(UiKit.line(_name(m.id), 17, UiKit.TEXT)), e]))
+	var payer_idx := _index_of(mine)
+	if fin:
+		if fin.payers.size() == 1:
+			payer_idx = _index_of(fin.payers[0].m)
+		else:
+			payer_idx = _members.size()
+			for p in fin.payers:
+				if _payer_edits.has(p.m):
+					_payer_edits[p.m].text = Money.to_input_text(p.a, cur)
+	_payer.select(maxi(0, payer_idx))
+	_payer_box.visible = _payer.selected == _members.size()
+	body.add_child(UiKit.field("Paid by", _payer))
+	body.add_child(_payer_box)
+
+	# ---- split
+	var method_idx := METHODS.find(fin.split.method) if fin else 0
+	_method = UiKit.option(METHOD_LABELS, method_idx)
+	body.add_child(UiKit.field("Split", _method))
+	_split_box = VBoxContainer.new()
+	_split_box.add_theme_constant_override("separation", 6)
+	body.add_child(_split_box)
+	_build_split(fin.split if fin else {})
+	_summary = UiKit.label("", 15, UiKit.MUTED)
+	body.add_child(_summary)
+
+	_notes = TextEdit.new()
+	_notes.custom_minimum_size.y = 80
+	_notes.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	_notes.placeholder_text = "Optional"
+	_notes.text = str(Merge.value(_orig, "notes")) if not _orig.is_empty() else ""
+	body.add_child(UiKit.field("Notes", _notes))
+
+	_receipt = Merge.value(_orig, "receipt") if not _orig.is_empty() else null
+	_receipt_box = VBoxContainer.new()
+	body.add_child(UiKit.section("Receipt"))
+	body.add_child(_receipt_box)
+	_picker = ImagePicker.new()
+	add_child(_picker)
+	_picker.picked.connect(_on_photo)
+	_fill_receipt()
+
+	body.add_child(error_slot())
+	var save := UiKit.button("Save", true)
+	save.pressed.connect(_save)
+	body.add_child(save)
+
+	UiKit.on_text_change(_amount, func(_t): _update_summary())
+	_currency.item_selected.connect(func(_i): _update_summary())
+	_payer.item_selected.connect(func(i):
+		_payer_box.visible = i == _members.size()
+		_update_summary())
+	_method.item_selected.connect(func(_i):
+		_build_split({})
+		_update_summary())
+	_update_summary()
+	if expense_id == "":
+		_desc.grab_focus.call_deferred()
+
+
+func _name(member_id: String) -> String:
+	var n := ledger().who(scope, member_id)
+	var row := app.store.get_row(member_id)
+	if not row.is_empty() and Merge.value(row, "removed"):
+		n += " (left)"
+	return n
+
+
+func _index_of(member_id: String) -> int:
+	for i in _members.size():
+		if _members[i].id == member_id:
+			return i
+	return 0
+
+
+# ================================================================ split rows
+
+func _method_name() -> String:
+	return METHODS[maxi(0, _method.selected)]
+
+
+## Rebuilds the per-person rows for the current method, pre-filled from
+## `split` when it uses that method.
+func _build_split(split: Dictionary) -> void:
+	clear(_split_box)
+	_split_inputs.clear()
+	var method := _method_name()
+	var given := {}
+	if split.get("method") == method:
+		for p in split.parts:
+			given[p.m] = p.v
+	var cur := str(UiKit.selected_meta(_currency))
+	for m in _members:
+		var removed: bool = Merge.value(m, "removed")
+		if removed and not given.has(m.id):
+			continue  # people who left can't be added to new splits
+		match method:
+			"equal":
+				var cb := CheckBox.new()
+				cb.text = _name(m.id)
+				cb.custom_minimum_size.y = 44
+				cb.button_pressed = given.has(m.id) if not split.is_empty() else true
+				cb.toggled.connect(func(_on): _update_summary())
+				_split_inputs[m.id] = cb
+				_split_box.add_child(cb)
+			_:
+				var e := UiKit.amount_edit("0" if method != "exact" else "0.00")
+				e.custom_minimum_size.x = 120
+				if given.has(m.id):
+					match method:
+						"exact":
+							e.text = Money.to_input_text(given[m.id], cur)
+						"percent":
+							e.text = Money.to_input_text(given[m.id], "USD").trim_suffix(".00")
+						"shares":
+							e.text = str(given[m.id])
+				elif method == "shares":
+					e.text = "1"
+				UiKit.on_text_change(e, func(_t): _update_summary())
+				_split_inputs[m.id] = e
+				var unit: String = {"exact": "", "percent": "%", "shares": "shares"}[method]
+				var row := UiKit.hrow([UiKit.expand(UiKit.line(_name(m.id), 17, UiKit.TEXT)), e, UiKit.tag(unit, 15, UiKit.MUTED)])
+				_split_box.add_child(row)
+
+
+## Reads the form. Returns {"ok": true, "amount", "currency", "payers",
+## "split", "owed"} or {"ok": false, "error": human message}.
+func _collect() -> Dictionary:
+	var cur := str(UiKit.selected_meta(_currency))
+	var amount := Money.parse(_amount.text, cur)
+	if amount <= 0:
+		return _bad("Enter the amount.")
+	var payers := []
+	if _payer.selected == _members.size():
+		var paid := 0
+		for mid in _payer_edits:
+			var t: String = _payer_edits[mid].text.strip_edges()
+			if t == "":
+				continue
+			var v := Money.parse(t, cur)
+			if v < 0:
+				return _bad("Check the paid amounts.")
+			if v > 0:
+				payers.append({"m": mid, "a": v})
+				paid += v
+		if paid != amount:
+			return _bad("Paid amounts add up to %s of %s." % [Money.format(paid, cur), Money.format(amount, cur)])
+	else:
+		payers = [{"m": _members[_payer.selected].id, "a": amount}]
+
+	var method := _method_name()
+	var parts := []
+	var total := 0
+	for mid in _split_inputs:
+		var input: Control = _split_inputs[mid]
+		if method == "equal":
+			if (input as CheckBox).button_pressed:
+				parts.append({"m": mid, "v": 1})
+			continue
+		var t: String = (input as LineEdit).text.strip_edges()
+		var v := 0
+		if t != "":
+			match method:
+				"exact":
+					v = Money.parse(t, cur)
+				"percent":
+					v = Money.parse(t, "USD")  # 2 decimals -> basis points
+				"shares":
+					v = t.to_int() if t.is_valid_int() else -1
+		if v < 0:
+			return _bad("Check the numbers in the split.")
+		if v > 0:
+			parts.append({"m": mid, "v": v})
+			total += v
+	if parts.is_empty():
+		return _bad("Choose who shares this expense.")
+	match method:
+		"exact":
+			if total != amount:
+				var diff := amount - total
+				return _bad("Amounts add up to %s of %s (%s %s)." % [Money.format(total, cur), Money.format(amount, cur),
+					Money.format(absi(diff), cur), "left" if diff > 0 else "too much"])
+		"percent":
+			if total != 10000:
+				return _bad("Percentages add up to %s%% (should be 100%%)." % Money.to_input_text(total, "USD"))
+	var split := {"method": method, "parts": parts}
+	var res := SplitCalc.compute(amount, split)
+	if not res.ok:
+		return _bad("This split doesn't work (%s)." % res.error)
+	return {"ok": true, "amount": amount, "currency": cur, "payers": payers, "split": split, "owed": res.owed}
+
+
+static func _bad(msg: String) -> Dictionary:
+	return {"ok": false, "error": msg}
+
+
+func _update_summary() -> void:
+	var c := _collect()
+	if not c.ok:
+		_summary.text = c.error
+		_summary.add_theme_color_override("font_color", UiKit.OWE)
+		return
+	_summary.add_theme_color_override("font_color", UiKit.MUTED)
+	var owed: Array = c.owed
+	var same := true
+	for o in owed:
+		if o.a != owed[0].a:
+			same = false
+	if same and owed.size() > 1:
+		_summary.text = "%s each (%d people)" % [Money.format(owed[0].a, c.currency), owed.size()]
+	else:
+		var parts := []
+		for o in owed:
+			parts.append("%s %s" % [ledger().who(scope, o.m), Money.format(o.a, c.currency)])
+		_summary.text = "Shares: " + ", ".join(parts)
+
+
+# ================================================================ receipt
+
+func _fill_receipt() -> void:
+	clear(_receipt_box)
+	if _receipt is Dictionary:
+		var tex := TextureRect.new()
+		tex.custom_minimum_size.y = 180
+		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		_receipt_box.add_child(tex)
+		var rm := UiKit.link_button("Remove photo", UiKit.DANGER)
+		rm.pressed.connect(func():
+			_receipt = null
+			_fill_receipt())
+		_receipt_box.add_child(rm)
+		var bytes: PackedByteArray = await app.blobs.fetch(_receipt.sha256)
+		if is_instance_valid(tex) and not bytes.is_empty():
+			tex.texture = Receipts.texture(bytes)
+	elif ImagePicker.is_supported():
+		var attach := UiKit.button("Attach receipt photo")
+		attach.pressed.connect(func(): _picker.pick())
+		_receipt_box.add_child(attach)
+	else:
+		_receipt_box.add_child(UiKit.label("Attaching photos isn't available on this device yet.", 15, UiKit.MUTED))
+
+
+func _on_photo(bytes: PackedByteArray) -> void:
+	var r := app.add_receipt_photo(bytes)
+	if not r.ok:
+		show_error("That photo couldn't be used (%s)." % r.error)
+		return
+	_receipt = r.receipt
+	_fill_receipt()
+
+
+# ================================================================ save
+
+func _save() -> void:
+	var c := _collect()
+	if not c.ok:
+		show_error(c.error)
+		return
+	var desc := _desc.text.strip_edges()
+	if desc == "":
+		show_error("Add a description.")
+		return
+	var date := _date.text.strip_edges()
+	if not Schema.is_valid_date(date):
+		show_error("Use the date format YYYY-MM-DD.")
+		return
+	var data := {
+		"description": desc, "date": date, "category": UiKit.CATEGORIES[maxi(0, _category.selected)],
+		"notes": _notes.text.strip_edges(), "receipt": _receipt,
+		"amount": c.amount, "currency": c.currency, "payers": c.payers, "split": c.split,
+	}
+	var r: Dictionary
+	if expense_id == "":
+		if _repeat and _repeat.selected > 0:
+			data["repeat"] = Recurrence.EVERY[_repeat.selected - 1]
+		r = ledger().add_expense(scope, data)
+	else:
+		# Only send what changed, so concurrent edits of other fields survive.
+		var changes := {}
+		for k in ["description", "date", "category", "notes", "receipt"]:
+			if Protocol.canonical(data[k]) != Protocol.canonical(Merge.value(_orig, k)):
+				changes[k] = data[k]
+		var new_fin := SplitCalc.build_fin(c.amount, c.currency, c.payers, c.split)
+		if Protocol.canonical(new_fin) != Protocol.canonical(Merge.value(_orig, "fin")):
+			for k in ["amount", "currency", "payers", "split"]:
+				changes[k] = data[k]
+		if changes.is_empty():
+			nav.pop()
+			return
+		r = ledger().update_expense(expense_id, changes)
+	if r.ok:
+		nav.pop()
+	else:
+		show_error(friendly(r.error))

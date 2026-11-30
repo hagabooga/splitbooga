@@ -1,0 +1,36 @@
+# One domain serves everything; Caddy adds HTTPS automatically (Let's Encrypt).
+# Replace splitbooga.example.com with your domain (its DNS A record must point
+# at this server), then:
+#   sudo cp Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+#
+#   https://splitbooga.example.com/                       web app (Web export files)
+#   wss://splitbooga.example.com/ws                       app <-> server WebSocket
+#   https://splitbooga.example.com/auth/google/callback   Google OAuth redirect URI
+#
+# Server env (/etc/splitbooga.env): PUBLIC_URL=https://splitbooga.example.com
+# Godot project setting splitbooga/server_url.template = wss://splitbooga.example.com/ws
+
+splitbooga.example.com {
+	# App traffic -> Godot WebSocket port
+	handle /ws {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# Google sign-in redirect + health check -> Godot HTTP port
+	handle /auth/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle /healthz {
+		reverse_proxy 127.0.0.1:8081
+	}
+	# Web export of the app (Project > Export > Web, copy the files here)
+	handle {
+		root * /srv/splitbooga/web
+		encode gzip
+		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
+		# version of the app is never mixed with old cached files.
+		header Cache-Control "no-cache"
+		# Copy the files with "run export" (it patches the service worker so
+		# phones switch to a new version right away).
+		file_server
+	}
+}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>splitbooga privacy policy</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0; background: #f4f6f5; color: #1c2b25; line-height: 1.55; }
+main { max-width: 44rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+h1 { font-size: 1.6rem; margin-bottom: .25rem; }
+h2 { font-size: 1.15rem; margin-top: 2rem; }
+.muted { color: #66756f; }
+a { color: #176b46; }
+ul { padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>splitbooga privacy policy</h1>
+<p class="muted">Last updated {{UPDATED}}. Applies to the splitbooga app at <a href="https://{{DOMAIN}}/">https://{{DOMAIN}}/</a> and its Android app.</p>
+
+<p>splitbooga is a small app for sharing expenses with friends. It is run privately by one person on their own server; there are no ads, no analytics and no tracking, and your data is never sold or shared for marketing.</p>
+
+<h2>What is stored</h2>
+<ul>
+<li><b>From your Google sign-in:</b> your email address, your name and Google's ID for your account. splitbooga only asks Google for these, never for access to your Gmail, contacts or files.</li>
+<li><b>Your username</b>, which you choose.</li>
+<li><b>What you add to groups:</b> group names, members, expenses, payments, comments and receipt photos.</li>
+<li><b>Sign-in sessions</b> (only scrambled versions of their tokens) and a random ID for each device you use.</li>
+<li><b>Technical logs:</b> connection times, sign-in steps and app error reports, kept for a limited time to fix problems.</li>
+</ul>
+
+<h2>Who can see it</h2>
+<ul>
+<li>People in your groups see your username and everything added to those groups. They don't see your email address.</li>
+<li>Anyone can find your username in the people search, but nothing else about you.</li>
+<li>The person running splitbooga can access the server and its data, and only looks at it to keep the app working.</li>
+</ul>
+
+<h2>Where it is kept</h2>
+<p>On the splitbooga server, and on your own devices so the app works offline. Everything travelling between your device and the server is encrypted (HTTPS). The server makes a daily encrypted backup; backups are kept for 14 days.</p>
+
+<h2>Other services involved</h2>
+<ul>
+<li><b>Google</b>, to sign you in.</li>
+<li><b>Your browser's notification service</b> (for example Google, Apple or Mozilla), if you turn notifications on. It only carries a "something changed" signal, not what changed.</li>
+<li><b>A public exchange-rate service</b>, which the server asks for daily currency rates. No personal data is sent.</li>
+</ul>
+
+<h2>Deleting your data</h2>
+<p>In the app, go to <b>Account &rarr; Delete my account</b>. This deletes your email address, name, username, sessions and settings. Expenses and payments you took part in stay in their groups, shown as "Deleted user", so the other members' balances still add up. Deleted data disappears from backups within 14 days.</p>
+
+<h2>Children</h2>
+<p>splitbooga is not meant for children under 13.</p>
+
+<h2>Contact</h2>
+<p>Questions or requests about your data: <a href="mailto:{{CONTACT_EMAIL}}">{{CONTACT_EMAIL}}</a></p>
+</main>
+</body>
+</html>

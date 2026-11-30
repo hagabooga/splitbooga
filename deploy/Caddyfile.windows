@@ -1,0 +1,21 @@
+# Used by "run host" on Windows. The script sets SPLITBOOGA_DOMAIN and
+# SPLITBOOGA_WEB_ROOT; Caddy gets an HTTPS certificate for the domain itself.
+{$SPLITBOOGA_DOMAIN} {
+	handle /ws {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /auth/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle /healthz {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle {
+		root * {$SPLITBOOGA_WEB_ROOT}
+		encode gzip
+		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
+		# version of the app is never mixed with old cached files.
+		header Cache-Control "no-cache"
+		file_server
+	}
+}
