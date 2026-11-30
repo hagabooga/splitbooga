@@ -1,0 +1,30 @@
+# Runs the whole test suite (unit + end-to-end: a real server and apps over
+# WebSockets) on every push and pull request, with the same Godot version.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GODOT_VERSION: "4.8-rc1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Godot ${{ env.GODOT_VERSION }}
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q godot.zip
+          mv "Godot_v${GODOT_VERSION}_linux.x86_64" godot
+          chmod +x godot
+          ./godot --version
+
+      - name: Import the project (registers script classes)
+        run: ./godot --headless --path . --import || true
+
+      - name: Run tests
+        run: ./godot --headless --path . -s res://tests/run_tests.gd

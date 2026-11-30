@@ -67,6 +67,10 @@ func _fill(list: Container) -> void:
 			var settle := UiKit.button(("Settle up: you pay %s %s" % [p.name, amount]) if you_pay else ("Settle up: %s pays you %s" % [p.name, amount]))
 			settle.pressed.connect(func(): nav.push(SettleScreen.make(scope, payment)))
 			col.add_child(settle)
+			if not you_pay:
+				var remind := UiKit.link_button("Remind %s to pay" % p.name)
+				remind.pressed.connect(func(): send_reminder(scope, str(payment.from)))
+				col.add_child(remind)
 		list.add_child(panel)
 
 

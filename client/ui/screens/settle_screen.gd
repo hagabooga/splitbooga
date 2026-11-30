@@ -51,6 +51,7 @@ func build() -> void:
 	_currency = UiKit.currency_option(cur)
 	_currency.custom_minimum_size.x = 130
 	body.add_child(UiKit.field("Amount", UiKit.hrow([UiKit.expand(_amount), _currency])))
+	_add_other_currency()
 	_date = UiKit.line_edit("YYYY-MM-DD", Schema.today())
 	body.add_child(UiKit.field("Date", _date))
 	_notes = UiKit.line_edit("Optional, e.g. bank transfer")
@@ -60,6 +61,51 @@ func build() -> void:
 	var save := UiKit.button("Record payment", true)
 	save.pressed.connect(_save)
 	body.add_child(save)
+
+
+## "Paid in another currency": the debt is in one currency, the money moved
+## in another. The payment is still recorded in the debt's currency (so the
+## balance goes to zero), converted at today's rate; the note keeps what was
+## actually paid.
+func _add_other_currency() -> void:
+	var toggle := CheckButton.new()
+	toggle.text = "Paid in another currency"
+	toggle.custom_minimum_size.y = 48
+	body.add_child(toggle)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.visible = false
+	body.add_child(box)
+	toggle.toggled.connect(func(on): box.visible = on)
+	var fx: Dictionary = ledger().fx
+	if fx.is_empty():
+		box.add_child(UiKit.label("Exchange rates aren't on this device yet. Connect once and try again.", 14, UiKit.MUTED))
+		return
+	var paid := UiKit.amount_edit("0.00")
+	var paid_cur := UiKit.currency_option(ledger().home_currency())
+	paid_cur.custom_minimum_size.x = 130
+	box.add_child(UiKit.field("What was actually paid", UiKit.hrow([UiKit.expand(paid), paid_cur])))
+	var info := UiKit.label("", 14, UiKit.MUTED)
+	box.add_child(info)
+	var update := func(_changed: Variant):  # (the text, or the picked index)
+		var from := str(UiKit.selected_meta(paid_cur))
+		var to := str(UiKit.selected_meta(_currency))
+		var minor := Money.parse(paid.text, from)
+		if minor <= 0:
+			info.text = ""
+			return
+		var converted: Variant = Fx.exchange(minor, from, to, fx)
+		if converted == null:
+			info.text = "No exchange rate for %s or %s." % [from, to]
+			return
+		_amount.text = Money.to_input_text(int(converted), to)
+		var shown := Money.format(minor, from)
+		info.text = "= %s at the rates of %s." % [Money.format(int(converted), to), UiKit.short_date(str(fx.get("date", "")))]
+		if from != to:
+			_notes.text = "Paid %s" % shown
+	UiKit.on_text_change(paid, update)
+	paid_cur.item_selected.connect(update)
+	_currency.item_selected.connect(update)
 
 
 func _index(member_id: String) -> int:

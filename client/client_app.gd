@@ -480,6 +480,18 @@ func save_file(file_name: String, bytes: PackedByteArray, mime: String) -> Dicti
 	return {"ok": true, "where": path}
 
 
+## Reminds someone in a group to pay you back (a notification + a line in the
+## group's activity; the server works out the amount). Needs a connection.
+## Returns {"ok": true, "owed": "€40.00"} or {"ok": false, "error"}.
+func remind(scope: String, member_id: String) -> Dictionary:
+	if not sync.is_authed():
+		return {"ok": false, "error": "offline"}
+	var r := await sync.rpc.request(Protocol.REMIND, {"scope": scope, "member_id": member_id}, 10.0)
+	if not r.ok:
+		return {"ok": false, "error": str(r.e.code)}
+	return {"ok": true, "owed": str(r.r.get("owed", ""))}
+
+
 ## Deletes your account on the server (needs a connection), then everything
 ## of it on this device. Returns {"ok": true} or {"ok": false, "error"}.
 func delete_account() -> Dictionary:

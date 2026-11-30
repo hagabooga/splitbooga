@@ -24,6 +24,7 @@ const PROFILE_SET_USERNAME := "profile.set_username"  # online only: usernames a
 const ACCOUNT_DELETE := "account.delete"              # removes the account and its personal data
 const PUSH_SUBSCRIBE := "push.subscribe"              # {endpoint, p256dh, auth}: this device wants notifications
 const PUSH_UNSUBSCRIBE := "push.unsubscribe"          # {endpoint}
+const REMIND := "group.remind"                        # {scope, member_id}: "please pay me back"
 const USERS_SEARCH := "users.search"                  # find people by username prefix
 const CLIENT_REPORT := "client.report"                # app errors/steps -> server log (no sign-in needed)
 const SYNC_PUSH := "sync.push"

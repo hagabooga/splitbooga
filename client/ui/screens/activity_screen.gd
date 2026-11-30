@@ -108,6 +108,17 @@ static func describe(l: Ledger, scope: String, a: Dictionary) -> String:
 					if fields.has("default_currency"):
 						return "%s changed the default currency." % actor
 					return ""
+		"reminder":
+			var whom := l.who(scope, str(s.get("member", "")))
+			return "%s reminded %s to pay %s." % [actor, "you" if whom == "You" else whom, s.get("owed", "")]
+		"recurring":
+			match str(a.get("kind")):
+				"create":
+					return "%s set up \"%s\" (%s) to repeat every %s." % [actor, t, money, s.get("every", "")]
+				"delete":
+					return "%s stopped \"%s\" from repeating." % [actor, t]
+				_:
+					return "%s changed the repeating \"%s\" (now %s)." % [actor, t, money]
 		"comment":
 			if str(a.get("kind")) == "create":
 				var parent := l.store.get_row(str(s.get("parent_id", "")))

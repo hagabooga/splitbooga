@@ -1,18 +1,65 @@
 class_name UiKit
 extends RefCounted
-## Shared look & widget factories for all screens (mobile-first, light theme).
+## Shared look & widget factories for all screens (mobile-first). Colors are
+## a palette (light or dark, set_dark()); widgets read it when they're built,
+## so the shell rebuilds the screens after switching.
 
-const BG := Color("#f4f6f5")
-const CARD := Color("#ffffff")
-const TEXT := Color("#1c2b25")
-const MUTED := Color("#66756f")
-const ACCENT := Color("#1f8a5b")
-const ACCENT_DARK := Color("#176b46")
-const ACCENT_SOFT := Color("#e3efe9")
-const OWED := Color("#1f8a5b")    # money coming to you
-const OWE := Color("#c2571a")     # money you owe
-const DANGER := Color("#b83a2e")
-const LINE := Color("#dde3e0")
+static var dark := false
+static var BG := Color("#f4f6f5")
+static var CARD := Color("#ffffff")
+static var TEXT := Color("#1c2b25")
+static var MUTED := Color("#66756f")
+static var ACCENT := Color("#1f8a5b")
+static var ACCENT_DARK := Color("#176b46")
+static var ACCENT_SOFT := Color("#e3efe9")
+static var OWED := Color("#1f8a5b")    # money coming to you
+static var OWE := Color("#c2571a")     # money you owe
+static var DANGER := Color("#b83a2e")
+static var LINE := Color("#dde3e0")
+static var HOVER := Color("#eef4f1")
+static var READ_ONLY := Color("#eef1ef")
+static var PRIMARY_DISABLED := Color("#a9c9b9")
+static var DANGER_HOVER := Color("#fbeceb")
+static var DANGER_PRESSED := Color("#f6d9d6")
+static var TOAST := Color("#2b3833")
+static var LINK := Color("#176b46")    # link-style buttons
+
+const LIGHT := {
+	"BG": "#f4f6f5", "CARD": "#ffffff", "TEXT": "#1c2b25", "MUTED": "#66756f", "ACCENT": "#1f8a5b",
+	"ACCENT_DARK": "#176b46", "ACCENT_SOFT": "#e3efe9", "OWED": "#1f8a5b", "OWE": "#c2571a", "DANGER": "#b83a2e",
+	"LINE": "#dde3e0", "HOVER": "#eef4f1", "READ_ONLY": "#eef1ef", "PRIMARY_DISABLED": "#a9c9b9",
+	"DANGER_HOVER": "#fbeceb", "DANGER_PRESSED": "#f6d9d6", "TOAST": "#2b3833", "LINK": "#176b46",
+}
+const DARK := {
+	"BG": "#101513", "CARD": "#1a211e", "TEXT": "#e4ebe7", "MUTED": "#95a59d", "ACCENT": "#23885b",
+	"ACCENT_DARK": "#1b6e49", "ACCENT_SOFT": "#1d3529", "OWED": "#4cc38a", "OWE": "#ee915a", "DANGER": "#f0705f",
+	"LINE": "#2c3632", "HOVER": "#222b27", "READ_ONLY": "#151b18", "PRIMARY_DISABLED": "#35574a",
+	"DANGER_HOVER": "#3a2321", "DANGER_PRESSED": "#4a2a27", "TOAST": "#3a4843", "LINK": "#5fd39c",
+}
+
+
+## Switches the palette (then rebuild the theme and the screens).
+static func set_dark(on: bool) -> void:
+	dark = on
+	var p: Dictionary = DARK if on else LIGHT
+	BG = Color(p.BG)
+	CARD = Color(p.CARD)
+	TEXT = Color(p.TEXT)
+	MUTED = Color(p.MUTED)
+	ACCENT = Color(p.ACCENT)
+	ACCENT_DARK = Color(p.ACCENT_DARK)
+	ACCENT_SOFT = Color(p.ACCENT_SOFT)
+	OWED = Color(p.OWED)
+	OWE = Color(p.OWE)
+	DANGER = Color(p.DANGER)
+	LINE = Color(p.LINE)
+	HOVER = Color(p.HOVER)
+	READ_ONLY = Color(p.READ_ONLY)
+	PRIMARY_DISABLED = Color(p.PRIMARY_DISABLED)
+	DANGER_HOVER = Color(p.DANGER_HOVER)
+	DANGER_PRESSED = Color(p.DANGER_PRESSED)
+	TOAST = Color(p.TOAST)
+	LINK = Color(p.LINK)
 
 const CATEGORIES := ["General", "Food & drink", "Groceries", "Transport", "Housing", "Utilities", "Entertainment", "Shopping", "Travel", "Other"]
 
@@ -82,7 +129,7 @@ static func button(text: String, primary: bool = false) -> Button:
 		b.add_theme_stylebox_override("hover", box(ACCENT_DARK, 12, 12))
 		b.add_theme_stylebox_override("pressed", box(ACCENT_DARK, 12, 12))
 		b.add_theme_stylebox_override("focus", box(Color(0, 0, 0, 0), 12, 12, ACCENT_DARK))
-		b.add_theme_stylebox_override("disabled", box(Color("#a9c9b9"), 12, 12))
+		b.add_theme_stylebox_override("disabled", box(PRIMARY_DISABLED, 12, 12))
 		for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
 			b.add_theme_color_override(state, Color.WHITE)
 	return b
@@ -99,8 +146,8 @@ static func danger_button(text: String) -> Button:
 
 static func style_danger(b: Button) -> void:
 	b.add_theme_stylebox_override("normal", box(CARD, 12, 12, DANGER))
-	b.add_theme_stylebox_override("hover", box(Color("#fbeceb"), 12, 12, DANGER))
-	b.add_theme_stylebox_override("pressed", box(Color("#f6d9d6"), 12, 12, DANGER))
+	b.add_theme_stylebox_override("hover", box(DANGER_HOVER, 12, 12, DANGER))
+	b.add_theme_stylebox_override("pressed", box(DANGER_PRESSED, 12, 12, DANGER))
 	b.add_theme_stylebox_override("focus", box(Color(0, 0, 0, 0), 12, 12, DANGER))
 	b.add_theme_stylebox_override("disabled", box(BG, 12, 12, LINE))
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
@@ -108,7 +155,7 @@ static func style_danger(b: Button) -> void:
 	b.add_theme_color_override("font_disabled_color", MUTED)
 
 
-static func link_button(text: String, color: Color = ACCENT_DARK) -> Button:
+static func link_button(text: String, color: Color = LINK) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.flat = true
@@ -123,7 +170,7 @@ static func card_button(min_h: int = 72) -> Button:
 	var b := Button.new()
 	b.custom_minimum_size.y = min_h
 	b.add_theme_stylebox_override("normal", box(CARD, 12, 14, LINE))
-	b.add_theme_stylebox_override("hover", box(Color("#eef4f1"), 12, 14, LINE))
+	b.add_theme_stylebox_override("hover", box(HOVER, 12, 14, LINE))
 	b.add_theme_stylebox_override("pressed", box(ACCENT_SOFT, 12, 14, LINE))
 	b.add_theme_stylebox_override("focus", box(Color(0, 0, 0, 0), 12, 14, ACCENT))
 	var body := VBoxContainer.new()
@@ -392,15 +439,15 @@ static func make_theme() -> Theme:
 	for type in ["LineEdit", "TextEdit"]:
 		t.set_stylebox("normal", type, field_box)
 		t.set_stylebox("focus", type, field_focus)
-		t.set_stylebox("read_only", type, box(Color("#eef1ef"), 10, 12, LINE))
+		t.set_stylebox("read_only", type, box(READ_ONLY, 10, 12, LINE))
 	t.set_stylebox("normal", "Button", box(CARD, 12, 12, LINE))
-	t.set_stylebox("hover", "Button", box(Color("#eef4f1"), 12, 12, LINE))
+	t.set_stylebox("hover", "Button", box(HOVER, 12, 12, LINE))
 	t.set_stylebox("pressed", "Button", box(ACCENT_SOFT, 12, 12, LINE))
-	t.set_stylebox("disabled", "Button", box(Color("#eef1ef"), 12, 12, LINE))
+	t.set_stylebox("disabled", "Button", box(READ_ONLY, 12, 12, LINE))
 	t.set_stylebox("focus", "Button", box(Color(0, 0, 0, 0), 12, 12, ACCENT))
 	for type in ["OptionButton"]:
 		t.set_stylebox("normal", type, box(CARD, 10, 12, LINE))
-		t.set_stylebox("hover", type, box(Color("#eef4f1"), 10, 12, LINE))
+		t.set_stylebox("hover", type, box(HOVER, 10, 12, LINE))
 		t.set_stylebox("pressed", type, box(ACCENT_SOFT, 10, 12, LINE))
 		t.set_stylebox("focus", type, box(Color(0, 0, 0, 0), 10, 12, ACCENT))
 	for type in ["CheckBox", "CheckButton"]:

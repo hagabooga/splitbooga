@@ -27,6 +27,12 @@ func build() -> void:
 	body.add_child(error_slot())
 	body.add_child(UiKit.line("Signed in with Google as " + str(app.session.user.get("email", "")), 14))
 
+	body.add_child(UiKit.section("Appearance"))
+	var choices := ["system", "light", "dark"]
+	var look := UiKit.option(["Same as this device", "Light", "Dark"], maxi(0, choices.find(nav.theme_choice())))
+	look.item_selected.connect(func(i: int): nav.set_theme_choice.call_deferred(choices[i]))
+	body.add_child(look)
+
 	body.add_child(UiKit.section("Notifications"))
 	_notif_text = UiKit.label("Checking…", 15)
 	body.add_child(_notif_text)

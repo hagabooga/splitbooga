@@ -262,10 +262,26 @@ func test_recurring_expenses() -> void:
 	eq(alice.ledger.recurring(g.scope).size(), 1, "the rule is listed")
 	eq(alice.ledger.my_net(g.scope), {"EUR": 60000 * due.size()}, "bob owes half of every rent")
 
+	# Rent goes up: the next one uses the new amount, the past ones don't change.
+	var me := alice.ledger.my_member_id(g.scope)
+	var split := SplitCalc.equal_split(alice.ledger.member_ids(g.scope))
+	var new_fin := SplitCalc.build_fin(130000, "EUR", [{"m": me, "a": 130000}], split)
+	check(alice.ledger.update_recurring(r.recurring_id, {"fin": new_fin, "description": "Rent (new)"}).ok, "edit the rule")
+	check(await settle(), "synced")
+	var next := Recurrence.next_after(start, "month", Schema.today())
+	eq(server.sync.add_due_recurring(next), 1, "next month's one is added")
+	server.add_due_recurring()  # (tells the apps)
+	check(await settle(), "synced")
+	var upcoming := alice.store.get_row(Recurrence.occurrence_id(r.recurring_id, next))
+	eq(Merge.value(upcoming, "fin").amount, 130000, "with the new amount")
+	eq(Merge.value(upcoming, "description"), "Rent (new)", "and description")
+	eq(Merge.value(alice.store.get_row(r.id), "fin").amount, 120000, "the first one is unchanged")
+	eq(alice.ledger.update_recurring("nope", {"notes": "x"}).get("error"), "unknown_recurring")
+
 	check(alice.ledger.stop_recurring(r.recurring_id).ok, "stop")
 	check(await settle(), "synced")
 	eq(alice.ledger.recurring(g.scope).size(), 0, "no longer listed")
-	eq(rents.call(bob), due.size(), "the ones already added stay")
+	eq(rents.call(bob), due.size() + 1, "the ones already added stay")
 
 	# A rule must name its creator as author.
 	var bob_member := bob.ledger.my_member_id(g.scope)
@@ -323,6 +339,44 @@ func test_push_notifications() -> void:
 	check(await settle(), "synced")
 	check(await wait_until(func(): return server.db.push_sub("https://push.example.com/send/gone").is_empty(), 5.0), "410 -> removed")
 	check(sent.any(func(s): return s.endpoint == "https://push.example.com/send/alice-device"), "alice is told about bob's comment")
+
+
+## "Remind to pay": the server works out the amount, notifies, logs it in the
+## group's activity, and allows one a day per person per group.
+func test_remind_to_pay() -> void:
+	start_server({"push_key": preload("res://tests/unit/test_google.gd").TEST_PUSH_KEY, "public_url": "https://split.example.com"})
+	server.push.sender = func(_e: String, _h: PackedStringArray) -> int: return 201
+	var alice := make_client("alice")
+	var bob := make_client("bob")
+	var carol := make_client("carol")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	await sign_in(bob, "bob@example.com", "Bob")
+	await sign_in(carol, "carol@example.com", "Carol")
+	var bob_sub := {"endpoint": "https://push.example.com/send/bob", "p256dh": "BPk" + "x".repeat(80), "auth": "bob-secret-auth-key"}
+	check((await bob.sync.rpc.request(Protocol.PUSH_SUBSCRIBE, bob_sub)).ok, "bob gets notifications")
+	var g := alice.ledger.create_group("Trip", "EUR", [person(bob)])
+	check(await settle(), "synced")
+	check(alice.ledger.add_expense(g.scope, {"description": "Dinner", "amount": 9000}).ok, "alice pays 90 for both")
+	check(await settle(), "synced")
+	var bob_m := bob.ledger.my_member_id(g.scope)
+	var alice_m := alice.ledger.my_member_id(g.scope)
+	await _http_get("/auth/push/pending?endpoint=%s&auth=%s" % [bob_sub.endpoint.uri_encode(), bob_sub.auth])  # (clear older messages)
+
+	var r: Dictionary = await alice.remind(g.scope, bob_m)
+	eq(r, {"ok": true, "owed": "€45.00"}, "reminded, amount from the server")
+	eq((await alice.remind(g.scope, bob_m)).get("error"), "reminded_recently", "once a day")
+	eq((await bob.remind(g.scope, alice_m)).get("error"), "nothing_owed", "alice owes bob nothing")
+	eq((await alice.remind(g.scope, alice_m)).get("error"), "unknown_member", "not yourself")
+	eq((await carol.remind(g.scope, bob_m)).get("error"), "forbidden", "only people in the group")
+	check(await settle(), "synced")
+	var lines := []
+	for a in bob.ledger.activity(g.scope):
+		lines.append(ActivityScreen.describe(bob.ledger, g.scope, a))
+	check(lines.has("alice reminded you to pay €45.00."), "in bob's activity: %s" % str(lines))
+	check(await wait_until(func(): return server.push._due.is_empty(), 5.0), "push sent")
+	var items: Variant = JSON.parse_string((await _http_get("/auth/push/pending?endpoint=%s&auth=%s" % [bob_sub.endpoint.uri_encode(), bob_sub.auth])).body)
+	eq(items.map(func(i): return i.body), ["alice reminds you: you owe them €45.00"], "bob's notification")
 
 
 ## Exchange rates: fetched by the server, handed to apps, kept for offline use.

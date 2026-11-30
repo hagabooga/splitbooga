@@ -12,10 +12,14 @@
 	}
 	handle {
 		root * {$SPLITBOOGA_WEB_ROOT}
-		encode gzip
+		# The big files are compressed ahead of time (run.ps1: .br / .gz next to
+		# them): served as-is, nothing is compressed per visit. Others on the fly.
+		encode zstd gzip
 		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
 		# version of the app is never mixed with old cached files.
 		header Cache-Control "no-cache"
-		file_server
+		file_server {
+			precompressed br gzip
+		}
 	}
 }

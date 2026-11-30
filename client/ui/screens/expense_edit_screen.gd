@@ -10,6 +10,7 @@ const METHOD_LABELS := ["Split equally", "Exact amounts", "Percentages", "Shares
 
 var scope := ""
 var expense_id := ""   # "" = new expense
+var rule_id := ""      # editing a repeating expense's rule instead (see make_rule)
 
 var _members: Array = []
 var _desc: LineEdit
@@ -39,12 +40,24 @@ static func make(p_scope: String, p_expense_id: String = "") -> ExpenseEditScree
 	return s
 
 
+## Edits a repeating expense: its money, split, description, category and
+## notes, for the ones still to come (start date and interval stay).
+static func make_rule(p_scope: String, p_rule_id: String) -> ExpenseEditScreen:
+	var s := ExpenseEditScreen.new()
+	s.scope = p_scope
+	s.rule_id = p_rule_id
+	return s
+
+
 func build() -> void:
 	var l := ledger()
-	_orig = app.store.get_row(expense_id) if expense_id != "" else {}
+	var editing := expense_id if expense_id != "" else rule_id
+	_orig = app.store.get_row(editing) if editing != "" else {}
 	var fin: Variant = Merge.value(_orig, "fin") if not _orig.is_empty() else null
 	var g := l.group(scope)
-	title = "Edit expense" if expense_id != "" else "Add expense"
+	title = "Edit repeating expense" if rule_id != "" else ("Edit expense" if expense_id != "" else "Add expense")
+	if rule_id != "":
+		body.add_child(UiKit.label("Changes apply to the ones still to come; those already added stay as they are.", 14, UiKit.MUTED))
 	_members = l.members_for_edit(scope, fin)
 	var mine := l.my_member_id(scope)
 	var cur: String = fin.currency if fin else str(Merge.value(g, "default_currency"))
@@ -60,8 +73,15 @@ func build() -> void:
 	_date = UiKit.line_edit("YYYY-MM-DD", str(Merge.value(_orig, "date")) if not _orig.is_empty() else Schema.today())
 	var cat := str(Merge.value(_orig, "category")) if not _orig.is_empty() else ""
 	_category = UiKit.option(UiKit.CATEGORIES, maxi(0, UiKit.CATEGORIES.find(cat)))
-	body.add_child(UiKit.hrow([UiKit.expand(UiKit.field("Date", _date)), UiKit.expand(UiKit.field("Category", _category))]))
-	if expense_id == "":
+	if rule_id != "":
+		# The schedule can't change (stop it and add a new one for that).
+		body.add_child(UiKit.label("Repeats every %s, from %s." % [Merge.value(_orig, "every"), UiKit.short_date(str(Merge.value(_orig, "start")))], 16))
+		_date.visible = false
+		body.add_child(_date)
+		body.add_child(UiKit.field("Category", _category))
+	else:
+		body.add_child(UiKit.hrow([UiKit.expand(UiKit.field("Date", _date)), UiKit.expand(UiKit.field("Category", _category))]))
+	if expense_id == "" and rule_id == "":
 		_repeat = UiKit.option(["Doesn't repeat", "Every week", "Every month", "Every year"], 0)
 		body.add_child(UiKit.field("Repeat (added again automatically from the date above)", _repeat))
 
@@ -111,19 +131,27 @@ func build() -> void:
 	_notes.text = str(Merge.value(_orig, "notes")) if not _orig.is_empty() else ""
 	body.add_child(UiKit.field("Notes", _notes))
 
-	_receipt = Merge.value(_orig, "receipt") if not _orig.is_empty() else null
+	_receipt = Merge.value(_orig, "receipt") if not _orig.is_empty() and rule_id == "" else null
 	_receipt_box = VBoxContainer.new()
-	body.add_child(UiKit.section("Receipt"))
-	body.add_child(_receipt_box)
 	_picker = ImagePicker.new()
 	add_child(_picker)
 	_picker.picked.connect(_on_photo)
-	_fill_receipt()
+	if rule_id == "":  # photos belong to one expense, not to a repeating rule
+		body.add_child(UiKit.section("Receipt"))
+		body.add_child(_receipt_box)
+		_fill_receipt()
 
 	body.add_child(error_slot())
 	var save := UiKit.button("Save", true)
 	save.pressed.connect(_save)
 	body.add_child(save)
+	if rule_id != "":
+		var stop := UiKit.danger_button("Stop repeating")
+		stop.pressed.connect(func():
+			confirm("Stop repeating", "Stop adding \"%s\"? The ones already added stay." % Merge.value(_orig, "description"), "Stop repeating", func():
+				ledger().stop_recurring(rule_id)
+				nav.pop()))
+		body.add_child(stop)
 
 	UiKit.on_text_change(_amount, func(_t): _update_summary())
 	_currency.item_selected.connect(func(_i): _update_summary())
@@ -341,6 +369,9 @@ func _save() -> void:
 	if desc == "":
 		show_error("Add a description.")
 		return
+	if rule_id != "":
+		_save_rule(c, desc)
+		return
 	var date := _date.text.strip_edges()
 	if not Schema.is_valid_date(date):
 		show_error("Use the date format YYYY-MM-DD.")
@@ -369,6 +400,25 @@ func _save() -> void:
 			nav.pop()
 			return
 		r = ledger().update_expense(expense_id, changes)
+	if r.ok:
+		nav.pop()
+	else:
+		show_error(friendly(r.error))
+
+
+func _save_rule(c: Dictionary, desc: String) -> void:
+	var changes := {}
+	var data := {"description": desc, "category": UiKit.CATEGORIES[maxi(0, _category.selected)], "notes": _notes.text.strip_edges()}
+	for k in data:
+		if data[k] != Merge.value(_orig, k):
+			changes[k] = data[k]
+	var new_fin := SplitCalc.build_fin(c.amount, c.currency, c.payers, c.split)
+	if Protocol.canonical(new_fin) != Protocol.canonical(Merge.value(_orig, "fin")):
+		changes["fin"] = new_fin
+	if changes.is_empty():
+		nav.pop()
+		return
+	var r := ledger().update_recurring(rule_id, changes)
 	if r.ok:
 		nav.pop()
 	else:

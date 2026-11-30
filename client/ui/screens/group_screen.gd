@@ -190,6 +190,11 @@ func _fill(c: Container) -> void:
 			var payment: Dictionary = t
 			card.pressed.connect(func(): nav.push(SettleScreen.make(scope, payment)))
 			c.add_child(card)
+			if t.to == mine and t.from != mine:
+				var remind := UiKit.link_button("Remind %s" % from_name)
+				remind.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+				remind.pressed.connect(func(): send_reminder(scope, str(payment.from)))
+				c.add_child(remind)
 
 	var rules := l.recurring(scope)
 	if not rules.is_empty():
@@ -202,9 +207,7 @@ func _fill(c: Container) -> void:
 			var card := UiKit.card_button(64)
 			UiKit.card_row(card, rname, "Every %s · next on %s" % [every, UiKit.short_date(next)], Money.format(rfin.amount, rfin.currency), UiKit.TEXT)
 			var rid: String = rule.id
-			card.pressed.connect(func():
-				confirm("Repeating expense", "\"%s\" is added %s.\n\nStop repeating it? The ones already added stay." % [rname, Recurrence.describe(every)],
-					"Stop repeating", func(): ledger().stop_recurring(rid)))
+			card.pressed.connect(func(): nav.push(ExpenseEditScreen.make_rule(scope, rid)))
 			c.add_child(card)
 
 	var people := UiKit.expand(UiKit.button("People (%d)" % l.members(scope).size()))

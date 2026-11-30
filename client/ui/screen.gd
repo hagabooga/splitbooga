@@ -85,6 +85,14 @@ func confirm(title_text: String, message: String, ok_text: String, on_ok: Callab
 	dlg.popup_centered()
 
 
+## Sends a "please pay me back" for one member and says how it went (toast).
+func send_reminder(scope: String, member_id: String) -> void:
+	var who_name := ledger().who(scope, member_id)
+	var r: Dictionary = await app.remind(scope, member_id)
+	if nav and is_instance_valid(nav):
+		nav.toast(("Reminded %s (%s)." % [who_name, r.owed]) if r.ok else friendly(r.error))
+
+
 ## A confirmation that needs `must_type` typed in (ignoring case and spaces
 ## at the ends) before its button works: for actions that can't be taken back
 ## lightly, and immune to an accidental double tap.
@@ -162,6 +170,10 @@ static func friendly(code: String) -> String:
 			return "Add people by their username (update the app)."
 		"owner_only":
 			return "Only the person who created this group can do that."
+		"nothing_owed":
+			return "They don't owe you anything in this group right now."
+		"reminded_recently":
+			return "You've already reminded them today."
 	if code.begins_with("bad_email:"):
 		return "\"%s\" doesn't look like an email address." % code.substr(10)
 	if code.begins_with("name:") or code.begins_with("description:"):

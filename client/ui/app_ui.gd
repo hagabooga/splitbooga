@@ -19,6 +19,7 @@ var _last_focus: Control
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	UiKit.set_dark(_wants_dark())
 	theme = UiKit.make_theme()
 	get_tree().set_quit_on_go_back(false)
 	_build_shell()
@@ -38,6 +39,51 @@ func _ready() -> void:
 	app.sync.op_rejected.connect(func(op: Dictionary, reason: String):
 		toast("The server didn't accept a change to a %s: %s" % [op.get("type", "item"), Screen.friendly(reason.get_slice(":", 0))]))
 	reset_to(_home() if app.is_signed_in() else SignInScreen.new())
+
+
+# ================================================================ light / dark
+
+const SETTINGS_FILE := "user://settings.cfg"
+var _bg: ColorRect
+var _bar: PanelContainer
+
+
+## "system", "light" or "dark" (this device's choice).
+func theme_choice() -> String:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS_FILE)
+	return str(cfg.get_value("ui", "theme", "system"))
+
+
+## Saves the choice and redraws everything in it (staying on the Account screen).
+func set_theme_choice(choice: String) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS_FILE)
+	cfg.set_value("ui", "theme", choice)
+	cfg.save(SETTINGS_FILE)
+	UiKit.set_dark(_wants_dark())
+	theme = UiKit.make_theme()
+	_bg.color = UiKit.BG
+	_bar.add_theme_stylebox_override("panel", UiKit.box(UiKit.ACCENT, 0, 12))
+	if _toast:
+		_toast.add_theme_stylebox_override("panel", UiKit.box(UiKit.TOAST, 12, 14))
+	if app.is_signed_in():
+		reset_to(_home())
+		push(AccountScreen.new())
+	else:
+		reset_to(SignInScreen.new())
+
+
+func _wants_dark() -> bool:
+	match theme_choice():
+		"dark":
+			return true
+		"light":
+			return false
+	# System: the phone's / browser's / computer's setting.
+	if OS.has_feature("web"):
+		return JavaScriptBridge.eval("window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches", true) == true
+	return DisplayServer.is_dark_mode_supported() and DisplayServer.is_dark_mode()
 
 
 ## Where a signed-in person starts: their groups, or first their profile.
@@ -245,7 +291,7 @@ var _toast_tween: Tween
 func toast(text: String, seconds: float = 5.0) -> void:
 	if _toast == null:
 		_toast = PanelContainer.new()
-		_toast.add_theme_stylebox_override("panel", UiKit.box(Color("#2b3833"), 12, 14))
+		_toast.add_theme_stylebox_override("panel", UiKit.box(UiKit.TOAST, 12, 14))
 		_toast.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
 		_toast.offset_left = 16
 		_toast.offset_right = -16
@@ -277,10 +323,10 @@ func _refresh_top() -> void:
 # ================================================================ shell
 
 func _build_shell() -> void:
-	var bg := ColorRect.new()
-	bg.color = UiKit.BG
-	bg.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	add_child(bg)
+	_bg = ColorRect.new()
+	_bg.color = UiKit.BG
+	_bg.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	add_child(_bg)
 
 	_safe = MarginContainer.new()
 	_safe.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -296,6 +342,7 @@ func _build_shell() -> void:
 	_safe.add_child(col)
 
 	var bar := PanelContainer.new()
+	_bar = bar
 	bar.add_theme_stylebox_override("panel", UiKit.box(UiKit.ACCENT, 0, 12))
 	col.add_child(bar)
 	var bar_col := VBoxContainer.new()

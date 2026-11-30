@@ -221,6 +221,7 @@ func _register_handlers() -> void:
 	_on(Protocol.ACCOUNT_DELETE, _h_delete_account, true)
 	_on(Protocol.PUSH_SUBSCRIBE, _h_push_subscribe, true)
 	_on(Protocol.PUSH_UNSUBSCRIBE, _h_push_unsubscribe, true)
+	_on(Protocol.REMIND, _h_remind, true)
 	_on(Protocol.USERS_SEARCH, _h_search_users, true)
 	_on(Protocol.SYNC_PUSH, _h_push, true)
 	_on(Protocol.SYNC_PULL, _h_pull, true)
@@ -533,6 +534,49 @@ func _h_push_unsubscribe(c: Conn, p: Dictionary) -> Dictionary:
 	if not sub.is_empty() and str(sub["user_id"]) == c.user_id:
 		db.delete_push_sub(str(sub["endpoint"]))
 	return {}
+
+
+const REMIND_EVERY_S := 24 * 3600
+
+
+## "Please pay me back": tells someone in a group what they owe you (worked
+## out here from the group's balances, never taken from the app), as a
+## notification and in the group's activity. Once a day per person per group.
+func _h_remind(c: Conn, p: Dictionary) -> Dictionary:
+	var scope := str(p.get("scope", ""))
+	var target := str(p.get("member_id", ""))
+	if not Schema.is_valid_scope(scope) or Schema.scope_kind(scope) != "g" or not db.is_active_member(scope, c.user_id):
+		return _err("forbidden")
+	var mine := db.member_id_for(scope, c.user_id)
+	var m := db.get_entity(target)
+	var target_user: Variant = Merge.value(m, "user_id") if not m.is_empty() else null
+	if m.is_empty() or m.scope != scope or Merge.value(m, "removed") or not (target_user is String) or target == mine:
+		return _err("unknown_member")
+	var owed := sync.owed_between(scope, target, mine)
+	if owed.is_empty():
+		return _err("nothing_owed")
+	var now := int(Time.get_unix_time_from_system())
+	var key := "remind:%s:%s:%s" % [scope, mine, target]
+	if now - int(db.get_meta_value(key, "0")) < REMIND_EVERY_S:
+		return _err("reminded_recently")
+	var curs := owed.keys()
+	curs.sort()
+	var amounts := []
+	for cur in curs:
+		amounts.append(Money.format(int(owed[cur]), cur))
+	db.begin()
+	db.set_meta_value(key, str(now))
+	var seq := db.next_seq()
+	db.add_activity(seq, scope, c.user_id, "reminder", target, "remind",
+		{"title": str(Merge.value(m, "display_name")), "member": target, "owed": ", ".join(amounts)})
+	if not db.commit():
+		db.rollback()
+		return _err("server_error")
+	sync.touched[scope] = seq
+	_notify(sync.take_touched(), null)
+	var g := db.get_entity(Schema.scope_id(scope))
+	push.notify([target_user], str(Merge.value(g, "name")), "%s reminds you: you owe them %s" % [_name_in(scope, c.user_id), ", ".join(amounts)], scope)
+	return {"owed": ", ".join(amounts)}
 
 
 ## GET /auth/push/pending?endpoint=…&auth=…: a device's service worker,

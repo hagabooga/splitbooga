@@ -282,7 +282,31 @@ func _summary(row: Dictionary, changed: Array) -> Dictionary:
 		"comment":
 			s["title"] = str(Merge.value(row, "text")).left(80)
 			s["parent_id"] = Merge.value(row, "parent_id")
+		"recurring":
+			s["title"] = Merge.value(row, "description")
+			s["every"] = Merge.value(row, "every")
+			var rfin: Variant = Merge.value(row, "fin")
+			if rfin is Dictionary:
+				s["amount"] = rfin.amount
+				s["currency"] = rfin.currency
 	return s
+
+
+## What `debtor` owes `creditor` in a group, per currency, by the group's own
+## suggested payments (simplified when the group simplifies debts).
+func owed_between(scope: String, debtor: String, creditor: String) -> Dictionary:
+	var exps := db.entities_of_type(scope, "expense")
+	var sets := db.entities_of_type(scope, "settlement")
+	var transfers: Array
+	if Merge.value(db.get_entity(Schema.scope_id(scope)), "simplify_debts") == true:
+		transfers = Simplify.all_currencies(Balances.net_by_currency(exps, sets))
+	else:
+		transfers = Balances.pairwise(exps, sets)
+	var out := {}
+	for t in transfers:
+		if t.from == debtor and t.to == creditor:
+			out[t.currency] = int(out.get(t.currency, 0)) + int(t.amount)
+	return out
 
 
 ## Id of another active member in `scope` with this email, or "".

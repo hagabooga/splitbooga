@@ -305,6 +305,51 @@ window.__sbPush = (function () {
 }
 
 
+## Smaller, cheaper downloads: pre-compressed copies of the big files that
+## Caddy serves as-is (`precompressed br gzip`): brotli with Node.js, else
+## gzip. A file whose content didn't change keeps its old timestamp, so its
+## ETag stays the same and browsers keep their cached copy: an app update
+## doesn't make phones download the 30 MB engine again.
+function Compress-WebBuild {
+	$web = Join-Path $Root "build\web"
+	$cacheFile = Join-Path $Root "build\web-compress.json"   # outside the served folder
+	$cache = @{}
+	if (Test-Path $cacheFile) {
+		(Get-Content $cacheFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $cache[$_.Name] = $_.Value }
+	}
+	$node = [bool](Get-Command node -ErrorAction SilentlyContinue)
+	$seen = @{}
+	foreach ($name in "index.wasm", "index.pck", "index.js", "index.html", "index.service.worker.js") {
+		$file = Join-Path $web $name
+		if (-not (Test-Path $file)) { continue }
+		$hash = (Get-FileHash $file -Algorithm SHA256).Hash
+		$prev = $cache[$name]
+		if ($prev -and $prev.hash -eq $hash -and (Test-Path "$file.gz") -and (-not $node -or (Test-Path "$file.br"))) {
+			# The engine (wasm + its loader) only changes with Godot itself. (Not the
+			# .pck: its time is how "is the web build up to date?" is decided.)
+			if ($name -eq "index.wasm" -or $name -eq "index.js") {
+				(Get-Item $file).LastWriteTimeUtc = [DateTime]::FromFileTimeUtc([long]$prev.time)
+			}
+			$seen[$name] = $prev
+			continue
+		}
+		if ($name -eq "index.wasm") { Say "Compressing the engine for faster downloads (once per Godot version, ~40 s)..." }
+		Remove-Item "$file.gz", "$file.br" -ErrorAction SilentlyContinue
+		if ($node) {
+			& node (Join-Path $Root "tools\compress.js") $file
+		} else {
+			$in = [IO.File]::OpenRead($file)
+			$out = [IO.File]::Create("$file.gz")
+			$gz = New-Object IO.Compression.GZipStream($out, [IO.Compression.CompressionLevel]::Optimal)
+			$in.CopyTo($gz)
+			$gz.Dispose(); $out.Dispose(); $in.Dispose()
+		}
+		$seen[$name] = @{ hash = $hash; time = (Get-Item $file).LastWriteTimeUtc.ToFileTimeUtc() }
+	}
+	$seen | ConvertTo-Json | Set-Content $cacheFile -Encoding ascii
+}
+
+
 function Ensure-WebBuild([switch]$Force) {
 	$pck = Join-Path $Root "build\web\index.pck"
 	$sources = @("client", "shared", "main.gd", "main.tscn", "project.godot", "export_presets.cfg", "icon.svg") | ForEach-Object { Join-Path $Root $_ }
@@ -312,6 +357,7 @@ function Ensure-WebBuild([switch]$Force) {
 	if (-not $Force -and (Test-Path $pck) -and (Get-Item $pck).LastWriteTime -ge $newest.LastWriteTime) {
 		Say "Web build is up to date."
 		Patch-ServiceWorker  # (also covers a build exported from the editor)
+		Compress-WebBuild
 		return
 	}
 	Say "Building the web app (takes ~30 s)..."
@@ -321,6 +367,7 @@ function Ensure-WebBuild([switch]$Force) {
 		exit 1
 	}
 	Patch-ServiceWorker
+	Compress-WebBuild
 }
 
 

@@ -25,12 +25,16 @@ splitbooga.example.com {
 	# Web export of the app (Project > Export > Web, copy the files here)
 	handle {
 		root * /srv/splitbooga/web
-		encode gzip
+		# The big files are compressed ahead of time (run.ps1: .br / .gz next to
+		# them): served as-is, nothing is compressed per visit. Others on the fly.
+		encode zstd gzip
 		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
 		# version of the app is never mixed with old cached files.
 		header Cache-Control "no-cache"
 		# Copy the files with "run export" (it patches the service worker so
 		# phones switch to a new version right away).
-		file_server
+		file_server {
+			precompressed br gzip
+		}
 	}
 }

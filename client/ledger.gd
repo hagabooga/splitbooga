@@ -188,6 +188,27 @@ func recurring(scope: String) -> Array:
 	return out
 
 
+## Changes a repeating expense for the ones still to come: any of
+## "description", "category", "notes", "fin" (a SplitCalc.build_fin() result).
+func update_recurring(id: String, changes: Dictionary) -> Dictionary:
+	var row := store.get_row(id)
+	if row.is_empty() or row.type != "recurring":
+		return _fail("unknown_recurring")
+	var set := {}
+	for k in ["description", "category", "notes", "fin"]:
+		if changes.has(k):
+			set[k] = changes[k].strip_edges() if k == "description" else changes[k]
+	if set.is_empty():
+		return _fail("nothing_to_change")
+	if set.has("fin"):
+		if set.fin.is_empty():
+			return _fail("bad_expense")
+		var err := _check_members(row.scope, Schema.member_refs("recurring", "fin", set.fin))
+		if err != "":
+			return _fail(err)
+	return _result(_queue_all([_op(row.scope, "recurring", id, set)]))
+
+
 ## Stops a repeating expense (the ones already added stay).
 func stop_recurring(id: String) -> Dictionary:
 	return _set_flag(id, "recurring", "deleted", true)

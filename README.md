@@ -21,12 +21,17 @@ offline and syncs when the connection returns.
   - date, category, notes and an optional receipt photo;
   - **repeating** (every week, month or year): the server adds each one when
     it's due. Its id comes from the rule and the date, so none is ever added twice.
+    Tap one in the group to change its amount/split for the ones still to come,
+    or stop it.
 - **Balances:**
   - your overall position and your position in each group;
   - **People** tab: what's between you and each person across all your
     groups, with a settle-up button per group;
   - "who owes whom", or simplified payments when **Simplify debts** is on;
-  - record payments ("settle up").
+  - record payments ("settle up"), also when the money was paid in another
+    currency (converted at the day's rate; the note keeps what was paid);
+  - **Remind** someone who owes you: a notification and a line in the group's
+    activity, with the amount worked out by the server (once a day).
 - **Search and filter** a group's expenses and payments by text, person,
   category (or payments only) and month.
 - **Export** a group as a spreadsheet (CSV, opens in Excel/Sheets/Numbers).
@@ -43,6 +48,11 @@ offline and syncs when the connection returns.
   synced yet", and the Account screen has a "Work offline" switch. On iPhone,
   Safari clears a website's data after 7 days without a visit unless it's on
   the Home Screen.
+- **Dark mode:** Account → Appearance (same as the device, light or dark).
+- **Fast loading:** the 30 MB engine is served Brotli-compressed (6.5 MB),
+  compressed once at build time; an app update doesn't re-download it.
+- **Tests on GitHub:** `.github/workflows/tests.yml` runs the whole suite on
+  every push and pull request.
 - **Privacy page** at `https://<your domain>/privacy.html` (from
   `deploy/site/privacy.html`, with DOMAIN and CONTACT_EMAIL from settings.env).
 
