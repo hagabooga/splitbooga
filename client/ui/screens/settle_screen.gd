@@ -135,6 +135,7 @@ func _save() -> void:
 		return
 	var r := ledger().add_settlement(scope, from_id, to_id, amount, cur, date, _notes.text.strip_edges())
 	if r.ok:
+		react("cheeks")
 		nav.pop()
 	else:
 		show_error(friendly(r.error))

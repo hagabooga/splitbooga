@@ -6,7 +6,6 @@ var _username: LineEdit
 var _currency: OptionButton
 var _save: Button
 var _sync_info: Label
-var _offline: CheckButton
 var _notif_text: Label
 var _notif_button: Button
 var _notif_state := ""
@@ -28,10 +27,23 @@ func build() -> void:
 	body.add_child(UiKit.line("Signed in with Google as " + str(app.session.user.get("email", "")), 14))
 
 	body.add_child(UiKit.section("Appearance"))
-	var choices := ["system", "light", "dark"]
-	var look := UiKit.option(["Same as this device", "Light", "Dark"], maxi(0, choices.find(nav.theme_choice())))
+	var choices := ["dark", "light", "system"]
+	var look := UiKit.option(["Dark", "Light", "Same as this device"], maxi(0, choices.find(nav.theme_choice())))
 	look.item_selected.connect(func(i: int): nav.set_theme_choice.call_deferred(choices[i]))
 	body.add_child(look)
+	var buddy := CheckButton.new()
+	buddy.text = "Show the mascot"
+	buddy.custom_minimum_size.y = 48
+	buddy.button_pressed = nav.mascot_enabled()
+	buddy.toggled.connect(func(on: bool): nav.set_mascot_enabled(on))
+	body.add_child(buddy)
+	body.add_child(UiKit.label("She stands in the corner: tap her, or move your finger around.", 14, UiKit.MUTED))
+	var credit := UiKit.link_button("Mascot: " + Mascot.CREDIT, UiKit.MUTED)
+	credit.add_theme_font_size_override("font_size", 12)
+	credit.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	credit.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	credit.pressed.connect(func(): ClientApp.open_external(Mascot.CREDIT_URL))
+	body.add_child(credit)
 
 	body.add_child(UiKit.section("Notifications"))
 	_notif_text = UiKit.label("Checking…", 15)
@@ -48,13 +60,7 @@ func build() -> void:
 	var now := UiKit.button("Sync now")
 	now.pressed.connect(func(): app.sync.sync_now())
 	body.add_child(now)
-	_offline = CheckButton.new()
-	_offline.text = "Work offline"
-	_offline.custom_minimum_size.y = 48
-	_offline.button_pressed = not app.sync.enabled
-	_offline.toggled.connect(func(on): app.sync.set_enabled(not on))
-	body.add_child(_offline)
-	body.add_child(UiKit.label("Everything keeps working offline. Changes sync automatically when you're back online.", 14, UiKit.MUTED))
+	body.add_child(UiKit.label("Everything keeps working without a connection. Changes sync by themselves when you're back online.", 14, UiKit.MUTED))
 
 	body.add_child(UiKit.spacer(12))
 	var out := UiKit.link_button("Sign out", UiKit.DANGER)

@@ -9,21 +9,22 @@ var nav: Node   # the shell: push(), pop(), pop_to_root(), replace(), update_bar
 var title := ""
 var body: VBoxContainer
 var _error: Label
+var _pad: MarginContainer
 
 
 func _init() -> void:
 	horizontal_scroll_mode = SCROLL_MODE_DISABLED
 	size_flags_vertical = SIZE_EXPAND_FILL
 	size_flags_horizontal = SIZE_EXPAND_FILL
-	var pad := MarginContainer.new()
-	pad.size_flags_horizontal = SIZE_EXPAND_FILL
+	_pad = MarginContainer.new()
+	_pad.size_flags_horizontal = SIZE_EXPAND_FILL
 	for side in ["left", "right", "top", "bottom"]:
-		pad.add_theme_constant_override("margin_" + side, 16)
-	add_child(pad)
+		_pad.add_theme_constant_override("margin_" + side, 16)
+	add_child(_pad)
 	body = VBoxContainer.new()
 	body.size_flags_horizontal = SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 12)
-	pad.add_child(body)
+	_pad.add_child(body)
 
 
 ## Build the UI (called once, after app/nav are set and the node is in the tree).
@@ -43,6 +44,17 @@ func action() -> Dictionary:
 
 func ledger() -> Ledger:
 	return app.ledger
+
+
+## Extra room at the end, so the last things can be scrolled clear of the mascot.
+func set_bottom_room(px: float) -> void:
+	_pad.add_theme_constant_override("margin_bottom", 16 + int(px))
+
+
+## Tells the mascot what just happened: "cheer", "sad", "pout", ... (see Mascot).
+func react(mood: String) -> void:
+	if nav and is_instance_valid(nav) and nav.has_method("mascot"):
+		nav.mascot(mood)
 
 
 func clear(c: Node) -> void:
@@ -90,7 +102,7 @@ func send_reminder(scope: String, member_id: String) -> void:
 	var who_name := ledger().who(scope, member_id)
 	var r: Dictionary = await app.remind(scope, member_id)
 	if nav and is_instance_valid(nav):
-		nav.toast(("Reminded %s (%s)." % [who_name, r.owed]) if r.ok else friendly(r.error))
+		nav.toast(("Reminded %s (%s)." % [who_name, r.owed]) if r.ok else friendly(r.error), 5.0, "wave" if r.ok else "pout")
 
 
 ## A confirmation that needs `must_type` typed in (ignoring case and spaces

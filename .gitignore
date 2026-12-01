@@ -29,6 +29,8 @@ client_secret*.json
 
 # ---- Downloaded tools, local settings, temp files --------------------------
 /tools/caddy/
+# Original mascot downloads (tools/slim_avatar.js makes client/mascot/mascot.glb)
+/mascot_source/
 .claude/settings.local.json
 .vscode/
 # Windows temp copies (e.g. of a DLL the Godot editor has open)

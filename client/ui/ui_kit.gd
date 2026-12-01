@@ -5,36 +5,40 @@ extends RefCounted
 ## so the shell rebuilds the screens after switching.
 
 static var dark := false
-static var BG := Color("#f4f6f5")
+# Colours from the mascot: her pastel pink hoodie (#ffc6c4; the accent is
+# deepened so white text on it stays readable), her teal skirt and hair tips
+# (#89d8df) and her dark hair (text).
+static var BG := Color("#fff8f8")
 static var CARD := Color("#ffffff")
-static var TEXT := Color("#1c2b25")
-static var MUTED := Color("#66756f")
-static var ACCENT := Color("#1f8a5b")
-static var ACCENT_DARK := Color("#176b46")
-static var ACCENT_SOFT := Color("#e3efe9")
-static var OWED := Color("#1f8a5b")    # money coming to you
-static var OWE := Color("#c2571a")     # money you owe
+static var TEXT := Color("#2a2433")
+static var MUTED := Color("#76687a")
+static var ACCENT := Color("#c4456a")
+static var ACCENT_DARK := Color("#a33656")
+static var ACCENT_SOFT := Color("#ffe8ea")
+static var ACCENT_2 := Color("#89d8df")   # teal, for small touches
+static var OWED := Color("#127a85")    # money coming to you
+static var OWE := Color("#b45309")     # money you owe
 static var DANGER := Color("#b83a2e")
-static var LINE := Color("#dde3e0")
-static var HOVER := Color("#eef4f1")
-static var READ_ONLY := Color("#eef1ef")
-static var PRIMARY_DISABLED := Color("#a9c9b9")
+static var LINE := Color("#f0dfe1")
+static var HOVER := Color("#fff0f1")
+static var READ_ONLY := Color("#faf1f2")
+static var PRIMARY_DISABLED := Color("#eeb4c3")
 static var DANGER_HOVER := Color("#fbeceb")
 static var DANGER_PRESSED := Color("#f6d9d6")
-static var TOAST := Color("#2b3833")
-static var LINK := Color("#176b46")    # link-style buttons
+static var TOAST := Color("#2f2838")
+static var LINK := Color("#a33656")    # link-style buttons
 
 const LIGHT := {
-	"BG": "#f4f6f5", "CARD": "#ffffff", "TEXT": "#1c2b25", "MUTED": "#66756f", "ACCENT": "#1f8a5b",
-	"ACCENT_DARK": "#176b46", "ACCENT_SOFT": "#e3efe9", "OWED": "#1f8a5b", "OWE": "#c2571a", "DANGER": "#b83a2e",
-	"LINE": "#dde3e0", "HOVER": "#eef4f1", "READ_ONLY": "#eef1ef", "PRIMARY_DISABLED": "#a9c9b9",
-	"DANGER_HOVER": "#fbeceb", "DANGER_PRESSED": "#f6d9d6", "TOAST": "#2b3833", "LINK": "#176b46",
+	"BG": "#fff8f8", "CARD": "#ffffff", "TEXT": "#2a2433", "MUTED": "#76687a", "ACCENT": "#c4456a",
+	"ACCENT_DARK": "#a33656", "ACCENT_SOFT": "#ffe8ea", "ACCENT_2": "#89d8df", "OWED": "#127a85", "OWE": "#b45309",
+	"DANGER": "#b83a2e", "LINE": "#f0dfe1", "HOVER": "#fff0f1", "READ_ONLY": "#faf1f2", "PRIMARY_DISABLED": "#eeb4c3",
+	"DANGER_HOVER": "#fbeceb", "DANGER_PRESSED": "#f6d9d6", "TOAST": "#2f2838", "LINK": "#a33656",
 }
 const DARK := {
-	"BG": "#101513", "CARD": "#1a211e", "TEXT": "#e4ebe7", "MUTED": "#95a59d", "ACCENT": "#23885b",
-	"ACCENT_DARK": "#1b6e49", "ACCENT_SOFT": "#1d3529", "OWED": "#4cc38a", "OWE": "#ee915a", "DANGER": "#f0705f",
-	"LINE": "#2c3632", "HOVER": "#222b27", "READ_ONLY": "#151b18", "PRIMARY_DISABLED": "#35574a",
-	"DANGER_HOVER": "#3a2321", "DANGER_PRESSED": "#4a2a27", "TOAST": "#3a4843", "LINK": "#5fd39c",
+	"BG": "#15121a", "CARD": "#211b25", "TEXT": "#f3e9ee", "MUTED": "#ad9ead", "ACCENT": "#c4456a",
+	"ACCENT_DARK": "#a33656", "ACCENT_SOFT": "#3d1f2a", "ACCENT_2": "#6cc7cf", "OWED": "#6fd3dc", "OWE": "#f0a052",
+	"DANGER": "#f0705f", "LINE": "#382d3a", "HOVER": "#2c232f", "READ_ONLY": "#1b161e", "PRIMARY_DISABLED": "#5e3546",
+	"DANGER_HOVER": "#3a2321", "DANGER_PRESSED": "#4a2a27", "TOAST": "#40353f", "LINK": "#ff9bb8",
 }
 
 
@@ -49,6 +53,7 @@ static func set_dark(on: bool) -> void:
 	ACCENT = Color(p.ACCENT)
 	ACCENT_DARK = Color(p.ACCENT_DARK)
 	ACCENT_SOFT = Color(p.ACCENT_SOFT)
+	ACCENT_2 = Color(p.ACCENT_2)
 	OWED = Color(p.OWED)
 	OWE = Color(p.OWE)
 	DANGER = Color(p.DANGER)

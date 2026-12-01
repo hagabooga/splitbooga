@@ -1,0 +1,11 @@
+The mascot (mascot.glb) is based on "Chibi catgirl"
+(https://sketchfab.com/3d-models/chibi-catgirl-539a6c09c45048949ec5b70e51198c00)
+by DarienToad (https://sketchfab.com/DarienToad), licensed under CC-BY-4.0
+(http://creativecommons.org/licenses/by/4.0/).
+
+Changes: textures scaled down to 1024 px, animation and the Rigify control
+bones removed (deform bones re-parented into one humanoid hierarchy), unused
+shape keys dropped (tools/slim_avatar.js).
+
+The model's author credits Hyanna Natsu for the reference drawing
+(https://www.deviantart.com/hyanna-natsu/art/Video-Commission-Comfy-Neko-812782730).

@@ -352,7 +352,7 @@ function Compress-WebBuild {
 
 function Ensure-WebBuild([switch]$Force) {
 	$pck = Join-Path $Root "build\web\index.pck"
-	$sources = @("client", "shared", "main.gd", "main.tscn", "project.godot", "export_presets.cfg", "icon.svg") | ForEach-Object { Join-Path $Root $_ }
+	$sources = @("client", "shared", "main.gd", "main.tscn", "project.godot", "export_presets.cfg", "icon.png") | ForEach-Object { Join-Path $Root $_ }
 	$newest = Get-ChildItem -Path $sources -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 	if (-not $Force -and (Test-Path $pck) -and (Get-Item $pck).LastWriteTime -ge $newest.LastWriteTime) {
 		Say "Web build is up to date."

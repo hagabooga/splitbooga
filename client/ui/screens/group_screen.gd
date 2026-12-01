@@ -262,5 +262,7 @@ func _settlement_card(s: Dictionary) -> Button:
 	var id: String = s.id
 	card.pressed.connect(func():
 		confirm("Payment", "%s\n%s on %s.\n\nDelete this payment?" % [text, Money.format(fin.amount, fin.currency), UiKit.short_date(str(Merge.value(s, "date")))],
-			"Delete", func(): ledger().delete_settlement(id)))
+			"Delete", func():
+				ledger().delete_settlement(id)
+				react("sad")))
 	return card

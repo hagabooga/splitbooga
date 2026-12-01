@@ -56,6 +56,7 @@ func build() -> void:
 		confirm("Leave group", msg, "Leave and delete" if alone else "Leave", func():
 			var r := l.leave_group(scope)
 			if r.ok:
+				react("sad")
 				nav.pop_to_root()
 			else:
 				show_error(friendly(r.error))))
@@ -89,6 +90,7 @@ func _delete_step_2() -> void:
 	confirm_typed("Are you sure?", "To delete it, type the group's name:\n%s" % group_name, group_name, "Delete group", func():
 		var r := ledger().delete_group(scope)
 		if r.ok:
+			react("sad")
 			nav.pop_to_root()
 		else:
 			show_error(friendly(r.error)))

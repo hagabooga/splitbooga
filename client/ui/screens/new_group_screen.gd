@@ -73,4 +73,5 @@ func _create() -> void:
 	if not r.ok:
 		show_error(friendly(r.error))
 		return
+	react("cheer")
 	nav.replace(GroupScreen.make(r.scope))

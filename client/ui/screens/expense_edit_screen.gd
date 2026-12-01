@@ -150,6 +150,7 @@ func build() -> void:
 		stop.pressed.connect(func():
 			confirm("Stop repeating", "Stop adding \"%s\"? The ones already added stay." % Merge.value(_orig, "description"), "Stop repeating", func():
 				ledger().stop_recurring(rule_id)
+				react("nod")
 				nav.pop()))
 		body.add_child(stop)
 
@@ -401,6 +402,7 @@ func _save() -> void:
 			return
 		r = ledger().update_expense(expense_id, changes)
 	if r.ok:
+		react("cheer" if expense_id == "" else "nod")
 		nav.pop()
 	else:
 		show_error(friendly(r.error))
@@ -420,6 +422,7 @@ func _save_rule(c: Dictionary, desc: String) -> void:
 		return
 	var r := ledger().update_recurring(rule_id, changes)
 	if r.ok:
+		react("nod")
 		nav.pop()
 	else:
 		show_error(friendly(r.error))

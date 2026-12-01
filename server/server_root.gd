@@ -723,11 +723,11 @@ func _safe_return_url(u: Variant) -> String:
 func _page(title: String, message: String, back_url: String = "", close_tab: bool = false) -> Dictionary:
 	var link := ""
 	if back_url != "":
-		link = "<p><a href=\"%s\" style=\"display:inline-block;margin-top:1rem;padding:.8rem 1.6rem;background:#1f8a5b;color:#fff;border-radius:12px;text-decoration:none\">Back to splitbooga</a></p>" % back_url.xml_escape()
+		link = "<p><a href=\"%s\" style=\"display:inline-block;margin-top:1rem;padding:.8rem 1.6rem;background:#c4456a;color:#fff;border-radius:12px;text-decoration:none\">Back to splitbooga</a></p>" % back_url.xml_escape()
 	if close_tab:
 		link += "<script>setTimeout(function () { window.close(); }, 800);</script>"
 	var body := """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>%s</title><style>body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;background:#f4f6f5;color:#1c2b25}
+<title>%s</title><style>body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;background:#fff8f8;color:#2a2433}
 main{max-width:28rem;padding:2rem;text-align:center}h1{font-size:1.4rem}</style></head>
 <body><main><h1>%s</h1><p>%s</p>%s</main></body></html>""" % [title.xml_escape(), title.xml_escape(), message.xml_escape(), link]
 	return {"status": 200, "type": "text/html", "body": body}

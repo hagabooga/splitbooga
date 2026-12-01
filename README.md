@@ -44,11 +44,25 @@ offline and syncs when the connection returns.
   deleted when the last person leaves) and your account (Account → Delete my
   account: personal data goes, the group expenses stay as "Deleted user").
 - **Offline:** everything except signing in, searching people and turning on
-  notifications works offline. The top bar shows "Offline · N changes not
-  synced yet", and the Account screen has a "Work offline" switch. On iPhone,
+  notifications works offline, with nothing to switch: the top bar shows
+  "Offline · N changes not synced yet" and syncing resumes by itself when the
+  connection is back. The web app opens without a connection after one
+  visit (its service worker keeps the files). On iPhone,
   Safari clears a website's data after 7 days without a visit unless it's on
   the Home Screen.
-- **Dark mode:** Account → Appearance (same as the device, light or dark).
+- **Dark mode** by default; Account → Appearance switches to light or to the
+  device's setting.
+  The colours come from the mascot (her pink hoodie, teal skirt, dark hair).
+- **Mascot:** a little 3D girl, in the bottom corner at first (`client/ui/mascot.gd`).
+  Drag her anywhere below the top bar and pinch her bigger or smaller (the
+  mouse wheel over her on a computer); each device remembers both. Tap her
+  for one of 16 cute poses (cat paws, a blown kiss, a salute, a twirl...; tap
+  too often and she gets dizzy), hold your finger on her for a head pat. She
+  points at any button you press, cheers for a new expense, is happy about a
+  payment and sad about a delete, says the app's messages, follows your
+  finger (or the mouse) with her head, hops along with every character you
+  type (staying above the keyboard), fidgets now and then and dozes off when nobody's around.
+  She only renders while she moves. Account → Appearance turns her off.
 - **Fast loading:** the 30 MB engine is served Brotli-compressed (6.5 MB),
   compressed once at build time; an app update doesn't re-download it.
 - **Tests on GitHub:** `.github/workflows/tests.yml` runs the whole suite on
@@ -355,6 +369,34 @@ How you choose a photo depends on the platform:
   Sign in with Apple, if iOS is ever added (App Store rule, because Google is
   the only sign-in).
 
+## The mascot model
+
+`client/mascot/mascot.glb` is based on ["Chibi catgirl"](https://sketchfab.com/3d-models/chibi-catgirl-539a6c09c45048949ec5b70e51198c00)
+by [DarienToad](https://sketchfab.com/DarienToad), licensed under
+[CC BY 4.0](http://creativecommons.org/licenses/by/4.0/) (made smaller, rig
+simplified; see `client/mascot/CREDITS.txt`; the app shows the credit under
+Account → Appearance). It is a humanoid avatar, slimmed from a download and
+loaded at runtime (its `.import` says "keep", so Godot ships the file as is).
+`MascotRig` poses any humanoid rig: it finds which way the model faces and
+its bone axes, and undoes an A-pose, so the poses in `Mascot._make_clips()`
+(angles per humanoid bone) work on any of them. To use another model:
+
+1. Download it (VRM, GLB or glTF) into `mascot_source/` (ignored by git and Godot).
+2. Make the small version (textures to 1024 px, unused data dropped, bones
+   and expressions found by name and listed):
+   ```
+   node tools/slim_avatar.js mascot_source/<file> client/mascot/mascot.glb [--unlit]
+   ```
+   `--info` only lists what it finds; `--map leftUpperArm=NodeName` fixes a
+   bone it missed. Blender Rigify exports (most Sketchfab characters) work:
+   only the DEF- bones are kept, re-attached into one humanoid hierarchy.
+   Without blink shapes she blinks by squashing her eye bones.
+3. Update `Mascot.CREDIT`, `Mascot.CREDIT_URL` and `client/mascot/CREDITS.txt`
+   (CC BY needs the credit).
+4. Remake the icons from her face: `godot --path . -s res://tools/make_icon.gd`.
+5. `run test`: `tests/unit/test_mascot.gd` checks the bones, expressions and
+   credit, and that the poses point the right way.
+
 ## Layout
 
 ```
@@ -366,7 +408,8 @@ server/                 ServerRoot, SyncService, auth (Google), DB, blobs, ws/ht
 client/                 ClientApp, Ledger, LocalStore+Journal, SyncEngine, Session,
                         BlobQueue + Receipts (photos), ImagePicker, ui/ (shell, UiKit, screens/)
 tests/                  headless test runner, unit + end-to-end tests
-tools/                  preflight.gd (pre-export checklist), serve_web.gd (local web server)
+tools/                  preflight.gd (pre-export checklist), serve_web.gd (local web server),
+                        slim_avatar.js + make_icon.gd (mascot model and app icons, see below)
 deploy/                 Caddyfile.windows (run host), Caddyfile + systemd unit (Linux VPS)
 build/                  export output (ignored by Godot and git)
 addons/godot-sqlite/    SQLite GDExtension (server only; desktop/Linux binaries)

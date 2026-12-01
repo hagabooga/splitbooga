@@ -113,7 +113,9 @@ func _fill(c: Container) -> void:
 		var del := UiKit.link_button("Delete expense", UiKit.DANGER)
 		del.pressed.connect(func():
 			confirm("Delete expense", "Delete \"%s\"? It will stop counting toward balances for everyone." % Merge.value(row, "description"),
-				"Delete", func(): l.delete_expense(expense_id)))
+				"Delete", func():
+					l.delete_expense(expense_id)
+					react("sad")))
 		c.add_child(del)
 
 	var comments := l.comments(expense_id)

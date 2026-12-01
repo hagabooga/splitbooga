@@ -23,7 +23,7 @@ var session: Session
 var store: LocalStore   # null while signed out
 var hlc: HLC            # null while signed out
 var rpc: RpcClient
-var enabled := true     # false = stay offline (airplane-mode toggle, tests)
+var enabled := true     # false = stay offline (tests)
 var state := State.OFFLINE
 var server_info := {}   # last hello result (google/dev_auth flags, ...)
 var last_sync_ms := 0
