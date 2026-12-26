@@ -15,7 +15,7 @@ static func verify(secret: PackedByteArray, token: Variant) -> Dictionary:
 	if not (token is String):
 		return {}
 	var parts: PackedStringArray = token.split(".")
-	if parts.size() != 2:
+	if parts.size() != 2 or parts[0].is_empty() or parts[1].is_empty():
 		return {}
 	var mac := Crypto.new().hmac_digest(HashingContext.HASH_SHA256, secret, parts[0].to_utf8_buffer())
 	if not constant_time_equal(mac, b64url_decode(parts[1])):
@@ -39,7 +39,8 @@ static func sha256_hex(text: String) -> String:
 static func sha256(bytes: PackedByteArray) -> PackedByteArray:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_SHA256)
-	ctx.update(bytes)
+	if not bytes.is_empty():  # (updating with nothing is an engine error)
+		ctx.update(bytes)
 	return ctx.finish()
 
 

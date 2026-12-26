@@ -12,13 +12,20 @@ var _seq := 0
 var _in_tx := false
 
 
+const FILE := "boogawise.db"
+const OLD_FILE := "splitbooga.db"  # the app's name before
+
+
 func open(dir: String) -> bool:
 	DirAccess.make_dir_recursive_absolute(dir)
 	if not ClassDB.class_exists("SQLite"):
 		last_error = "godot-sqlite extension is not loaded"
 		return false
+	if not adopt_old_file(dir):
+		last_error = "cannot rename %s to %s (is the old server still running?)" % [OLD_FILE, FILE]
+		return false
 	_db = ClassDB.instantiate("SQLite")
-	_db.path = dir.path_join("splitbooga.db")
+	_db.path = dir.path_join(FILE)
 	_db.verbosity_level = 0
 	_db.foreign_keys = true
 	if not _db.open_db():
@@ -32,6 +39,19 @@ func open(dir: String) -> bool:
 	_seq = int(get_meta_value("seq", "0"))
 	if get_meta_value("server_id", "") == "":
 		set_meta_value("server_id", Uuid7.generate())
+	return true
+
+
+## A database from before the app was renamed: its file (and the -wal/-shm
+## files beside it, which hold its latest changes) get the new name, once.
+## The main file goes last, so a failure never leaves it without its log.
+static func adopt_old_file(dir: String) -> bool:
+	if FileAccess.file_exists(dir.path_join(FILE)) or not FileAccess.file_exists(dir.path_join(OLD_FILE)):
+		return true
+	for suffix in ["-wal", "-shm", ""]:
+		var from := dir.path_join(OLD_FILE + suffix)
+		if FileAccess.file_exists(from) and DirAccess.rename_absolute(from, dir.path_join(FILE + suffix)) != OK:
+			return false
 	return true
 
 
@@ -195,6 +215,12 @@ func member_id_for(scope: String, user_id: String) -> String:
 	return str(r["member_id"]) if not r.is_empty() else ""
 
 
+## The account's member record in a group, also after they left ("" if none).
+func member_id_of_any(scope: String, user_id: String) -> String:
+	var r := one("SELECT member_id FROM memberships WHERE scope = ? AND user_id = ? ORDER BY active DESC LIMIT 1", [scope, user_id])
+	return str(r["member_id"]) if not r.is_empty() else ""
+
+
 func active_member_count(scope: String) -> int:
 	return int(one("SELECT COUNT(*) AS n FROM memberships WHERE scope = ? AND active = 1", [scope]).get("n", 0))
 
@@ -248,6 +274,12 @@ func add_activity(seq: int, scope: String, actor: String, entity_type: String, e
 		[seq, scope, actor, entity_type, entity_id, kind, JSON.stringify(summary), _now()])
 
 
+## Who added an entity (the account behind its "create" activity row), or "".
+func creator_of(entity_id: String) -> String:
+	var r := one("SELECT actor FROM activity WHERE entity_id = ? AND kind = 'create' ORDER BY seq ASC LIMIT 1", [entity_id])
+	return str(r["actor"]) if not r.is_empty() else ""
+
+
 ## Newest `limit` activity rows with after_seq < seq <= upto_seq, oldest first.
 func activity_between(scope: String, after_seq: int, upto_seq: int, limit: int) -> Array:
 	var out := []
@@ -281,11 +313,26 @@ func user_by_sub(google_sub: String) -> Dictionary:
 ## profile. (Their group records are handled by SyncService.forget_user.)
 func delete_user(id: String) -> void:
 	exec("DELETE FROM sessions WHERE user_id = ?", [id])
+	exec("DELETE FROM invites WHERE invited_by = ? OR email = (SELECT email FROM users WHERE id = ?)", [id, id])
+	exec("DELETE FROM passwords WHERE user_id = ?", [id])
+	exec("DELETE FROM known_devices WHERE user_id = ?", [id])
 	exec("DELETE FROM push_subs WHERE user_id = ?", [id])
 	exec("DELETE FROM push_queue WHERE user_id = ?", [id])
 	exec("DELETE FROM entities WHERE scope = ?", [Schema.user_scope(id)])
+	exec("DELETE FROM activity WHERE scope = ?", [Schema.user_scope(id)])  # (it has their Google name)
 	exec("DELETE FROM scopes WHERE scope = ?", [Schema.user_scope(id)])
 	exec("DELETE FROM users WHERE id = ?", [id])
+
+
+## The group history of a deleted account's member record: their name goes.
+func forget_member_name(member_id: String, new_name: String) -> void:
+	for r in rows("SELECT seq, summary FROM activity WHERE entity_id = ? AND entity_type IN ('member', 'reminder')", [member_id]):
+		var s: Variant = Protocol.decode(str(r["summary"]))
+		if s is Dictionary:
+			s["title"] = new_name
+			if s.get("changes") is Dictionary:
+				s.changes.erase("display_name")
+			exec("UPDATE activity SET summary = ? WHERE seq = ?", [JSON.stringify(s), int(r["seq"])])
 
 
 func forget_member_email(scope: String, member_id: String) -> void:
@@ -366,6 +413,92 @@ func session_exists(id: String) -> bool:
 
 func delete_session(id: String) -> void:
 	exec("DELETE FROM sessions WHERE id = ?", [id])
+
+
+# ------------------------------------------------------------- passwords
+
+## The password row for a sign-in address, or {}.
+func password_for(email: String) -> Dictionary:
+	return one("SELECT * FROM passwords WHERE email = ?", [email])
+
+
+func has_password(user_id: String) -> bool:
+	return not one("SELECT 1 AS x FROM passwords WHERE user_id = ?", [user_id]).is_empty()
+
+
+## (Replaces the account's earlier one, and any that used this address: it has
+## just been proved to be this account's.)
+func put_password(user_id: String, email: String, salt: String, hash: String) -> void:
+	exec("DELETE FROM passwords WHERE user_id = ? OR email = ?", [user_id, email])
+	exec("INSERT INTO passwords (user_id, email, salt, hash, changed_at) VALUES (?, ?, ?, ?, ?)", [user_id, email, salt, hash, _now()])
+
+
+func remember_device(user_id: String, device_id: String) -> void:
+	exec("INSERT OR REPLACE INTO known_devices (user_id, device_id, seen_at) VALUES (?, ?, ?)", [user_id, device_id, _now()])
+	exec("""DELETE FROM known_devices WHERE user_id = ? AND device_id NOT IN
+		(SELECT device_id FROM known_devices WHERE user_id = ? ORDER BY seen_at DESC LIMIT 20)""", [user_id, user_id])
+
+
+func is_known_device(user_id: String, device_id: String) -> bool:
+	return not one("SELECT 1 AS x FROM known_devices WHERE user_id = ? AND device_id = ?", [user_id, device_id]).is_empty()
+
+
+func set_google_sub(user_id: String, google_sub: String) -> void:
+	exec("UPDATE users SET google_sub = ? WHERE id = ?", [google_sub, user_id])
+
+
+## Signed out everywhere (and no more notifications there).
+func delete_sessions_of(user_id: String) -> void:
+	exec("DELETE FROM sessions WHERE user_id = ?", [user_id])
+	exec("DELETE FROM push_subs WHERE user_id = ?", [user_id])
+
+
+# ------------------------------------------------------------- email invites
+
+## Saves the open invite of a member who hasn't joined (replacing an earlier one).
+func put_invite(member_id: String, scope: String, token_hash: String, email: String, invited_by: String, expires_at: int) -> void:
+	exec("INSERT OR REPLACE INTO invites (member_id, scope, token_hash, email, invited_by, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		[member_id, scope, token_hash, email, invited_by, expires_at, _now()])
+
+
+func delete_invite(member_id: String) -> void:
+	exec("DELETE FROM invites WHERE member_id = ?", [member_id])
+
+
+func invite_by_token(token_hash: String) -> Dictionary:
+	return one("SELECT * FROM invites WHERE token_hash = ?", [token_hash])
+
+
+func invites_to(email: String) -> Array:
+	return rows("SELECT * FROM invites WHERE email = ? ORDER BY created_at DESC LIMIT 20", [email])
+
+
+func invites_in(scope: String) -> Array:
+	return rows("SELECT * FROM invites WHERE scope = ?", [scope])
+
+
+func log_email(kind: String, user_id: String, address: String, scope: String = "") -> int:
+	exec("INSERT INTO email_log (kind, user_id, address, scope, sent_at) VALUES (?, ?, ?, ?, ?)", [kind, user_id, address, scope, _now()])
+	return int(one("SELECT last_insert_rowid() AS id").get("id", 0))
+
+
+## One that couldn't be sent doesn't count.
+func unlog_email(id: int) -> void:
+	exec("DELETE FROM email_log WHERE id = ?", [id])
+
+
+## How many were sent since then ("" = of any kind, by anyone, to anyone, for any group).
+func emails_sent(kind: String, since: int, user_id: String = "", address: String = "", scope: String = "") -> int:
+	return int(one("""SELECT COUNT(*) AS n FROM email_log WHERE sent_at > ? AND (? = '' OR kind = ?) AND (? = '' OR user_id = ?)
+		AND (? = '' OR address = ?) AND (? = '' OR scope = ?)""", [since, kind, kind, user_id, user_id, address, address, scope, scope]).get("n", 0))
+
+
+func stop_email(address: String) -> void:
+	exec("INSERT OR IGNORE INTO email_stops (address, created_at) VALUES (?, ?)", [address, _now()])
+
+
+func is_email_stopped(address: String) -> bool:
+	return not one("SELECT 1 AS x FROM email_stops WHERE address = ?", [address]).is_empty()
 
 
 # ------------------------------------------------------------- blobs
@@ -479,6 +612,9 @@ func prune(op_record_days: int = 30) -> void:
 	exec("DELETE FROM sessions WHERE expires_at < ?", [now])
 	exec("DELETE FROM applied_ops WHERE created_at < ?", [now - op_record_days * 86400])
 	exec("DELETE FROM push_queue WHERE created_at < ?", [now - 2 * 86400])
+	exec("DELETE FROM invites WHERE expires_at < ?", [now])
+	exec("DELETE FROM email_log WHERE sent_at < ?", [now - 2 * 86400])
+	exec("DELETE FROM known_devices WHERE seen_at < ?", [now - 365 * 86400])
 
 
 # ------------------------------------------------------------- backup

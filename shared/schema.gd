@@ -25,10 +25,14 @@ const TYPES := {
 		"required": ["display_name", "user_id"],
 		"immutable": ["email", "user_id"],
 	},
+	# `author`: the member who added it. Only they may change it afterwards
+	# (edit, delete, restore), unless they've left the group: see may_change().
+	# The server fills it in when a new one comes without; rows from before
+	# authors were recorded got theirs from the activity log.
 	"expense": {
-		"fields": ["fin", "description", "date", "category", "notes", "receipt", "recurring", "deleted"],
+		"fields": ["fin", "description", "date", "category", "notes", "receipt", "recurring", "author", "deleted"],
 		"required": ["fin", "description", "date"],
-		"immutable": ["recurring"],
+		"immutable": ["recurring", "author"],
 	},
 	# A repeating expense: the server adds an expense on every date from
 	# `start` (see Recurrence), copying fin/description/category/notes.
@@ -39,9 +43,9 @@ const TYPES := {
 		"immutable": ["every", "start", "author"],
 	},
 	"settlement": {
-		"fields": ["fin", "date", "notes", "deleted"],
+		"fields": ["fin", "date", "notes", "author", "deleted"],
 		"required": ["fin", "date"],
-		"immutable": [],
+		"immutable": ["author"],
 	},
 	"comment": {
 		"fields": ["parent_id", "author", "text", "deleted"],
@@ -58,9 +62,9 @@ const TYPES := {
 const DEFAULTS := {
 	"group": {"simplify_debts": false, "deleted": false},
 	"member": {"user_id": null, "role": "member", "removed": false},
-	"expense": {"category": "", "notes": "", "receipt": null, "recurring": null, "deleted": false},
+	"expense": {"category": "", "notes": "", "receipt": null, "recurring": null, "author": null, "deleted": false},
 	"recurring": {"category": "", "notes": "", "deleted": false},
-	"settlement": {"notes": "", "deleted": false},
+	"settlement": {"notes": "", "author": null, "deleted": false},
 	"comment": {"deleted": false},
 	"profile": {"default_currency": "USD"},
 }
@@ -168,7 +172,7 @@ static func validate_field(type: String, field: String, v: Variant) -> String:
 			return "" if v is String and Recurrence.EVERY.has(v) else "bad_every"
 		"recurring.start":
 			return "" if is_valid_date(v) else "bad_date"
-		"recurring.author":
+		"recurring.author", "expense.author", "settlement.author":
 			return "" if Uuid7.is_valid(v) else "bad_author"
 		"expense.recurring":
 			return "" if v == null or Uuid7.is_valid(v) else "bad_recurring"
@@ -245,7 +249,15 @@ static func validate_settlement_fin(v: Variant) -> String:
 static func validate_receipt(v: Variant) -> String:
 	if v == null:
 		return ""
-	if not (v is Dictionary) or not _has_exact_keys(v, ["sha256", "mime", "size", "w", "h"]):
+	if not (v is Dictionary):
+		return "bad_receipt"
+	var keys := ["sha256", "mime", "size", "w", "h"]
+	if v.has("turns"):
+		# How it's shown: quarter turns clockwise (left out when none).
+		if not (v.turns is int) or v.turns < 1 or v.turns > 3:
+			return "bad_turns"
+		keys.append("turns")
+	if not _has_exact_keys(v, keys):
 		return "bad_receipt"
 	if not is_sha256_hex(v.sha256):
 		return "bad_sha256"
@@ -271,9 +283,24 @@ static func member_refs(type: String, field: String, v: Variant) -> Array:
 		"settlement.fin":
 			out.append(v.from)
 			out.append(v.to)
-		"comment.author", "recurring.author":
+		"comment.author", "recurring.author", "expense.author", "settlement.author":
 			out.append(v)
 	return out
+
+
+## Types whose rows only their author may change (`author` field).
+const AUTHORED := ["expense", "settlement", "recurring"]
+
+
+## Whether the member `mine` may change `row` (an expense, payment or
+## repeating expense): its author may; anyone in the group may once the
+## author has left it (`author_row` is the author's member row, {} if
+## unknown), and for rows without an author. Client and server ask the same.
+static func may_change(row: Dictionary, mine: String, author_row: Dictionary) -> bool:
+	var author: Variant = Merge.value(row, "author")
+	if not (author is String) or author == "" or author == mine:
+		return true
+	return author_row.is_empty() or Merge.value(author_row, "removed") == true
 
 
 static func required_fields(type: String) -> Array:
@@ -296,8 +323,9 @@ static func is_valid_date(v: Variant) -> bool:
 	var y: String = v.substr(0, 4)
 	var m: String = v.substr(5, 2)
 	var d: String = v.substr(8, 2)
-	if not (y.is_valid_int() and m.is_valid_int() and d.is_valid_int()):
-		return false
+	for c in y + m + d:  # (is_valid_int would let "+1" through)
+		if c < "0" or c > "9":
+			return false
 	var yi := y.to_int()
 	var mi := m.to_int()
 	var di := d.to_int()

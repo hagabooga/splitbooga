@@ -3,6 +3,7 @@ extends Screen
 ## One expense: who paid, who owes what, receipt photo and comments.
 
 const METHOD_TEXT := {"equal": "split equally", "exact": "split by exact amounts", "percent": "split by percentages", "shares": "split by shares"}
+const TAP_HINT := "Tap the photo to see it full screen, zoom in or turn it."
 
 var expense_id := ""
 var _dyn: VBoxContainer
@@ -32,8 +33,8 @@ func build() -> void:
 
 func action() -> Dictionary:
 	var row := app.store.get_row(expense_id) if app.is_signed_in() else {}
-	if row.is_empty() or Merge.value(row, "deleted"):
-		return {}
+	if row.is_empty() or Merge.value(row, "deleted") or not ledger().can_change(row):
+		return {}  # only whoever added it edits it
 	return {"text": "Edit", "fn": func(): nav.push(ExpenseEditScreen.make(row.scope, expense_id))}
 
 
@@ -54,13 +55,23 @@ func _fill(c: Container) -> void:
 	var scope: String = row.scope
 	var fin: Dictionary = Merge.value(row, "fin")
 	var deleted: bool = Merge.value(row, "deleted")
+	var mine_to_change := l.can_change(row)
+	var author := l.author_of(row)
 
+	# In full here: the top bar only has room for the start of a long one.
+	c.add_child(UiKit.label(str(Merge.value(row, "description")), 22))
 	c.add_child(UiKit.label(Money.format(fin.amount, fin.currency), 32))
 	var meta := UiKit.short_date(str(Merge.value(row, "date")))
 	if str(Merge.value(row, "category")) != "":
 		meta += " · " + str(Merge.value(row, "category"))
 	meta += " · " + str(METHOD_TEXT.get(fin.split.method, ""))
 	c.add_child(UiKit.line(meta, 15))
+	if author != "":
+		var by := l.who(scope, author)
+		var added := "Added by you" if by == "You" else "Added by %s" % by
+		if not mine_to_change:
+			added += ". Only they can edit or delete it."
+		c.add_child(UiKit.line(added, 14))
 	if row.get("pending", false):
 		c.add_child(UiKit.line("Not synced yet", 14, UiKit.OWE))
 
@@ -69,9 +80,10 @@ func _fill(c: Container) -> void:
 		var col := VBoxContainer.new()
 		banner.add_child(col)
 		col.add_child(UiKit.label("This expense was deleted. It no longer counts toward balances.", 16, UiKit.OWE))
-		var restore := UiKit.button("Restore")
-		restore.pressed.connect(func(): l.restore_expense(expense_id))
-		col.add_child(restore)
+		if mine_to_change:
+			var restore := UiKit.button("Restore")
+			restore.pressed.connect(func(): l.restore_expense(expense_id))
+			col.add_child(restore)
 		c.add_child(banner)
 
 	var share := l.my_share(row)
@@ -100,16 +112,26 @@ func _fill(c: Container) -> void:
 	var receipt: Variant = Merge.value(row, "receipt")
 	if receipt is Dictionary:
 		c.add_child(UiKit.section("Receipt"))
-		var tex := TextureRect.new()
-		tex.custom_minimum_size.y = 260
-		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		c.add_child(tex)
-		var note := UiKit.line("Loading photo…", 14)
+		var sha: String = receipt.sha256
+		var turns := Receipts.turns_of(receipt)
+		# Turning it in the viewer keeps it turned, for whoever may change the
+		# expense; anyone else turns it just to look.
+		var keep := Callable()
+		var only_now := ""
+		if deleted:
+			only_now = "Turned just for now: this expense is deleted."
+		elif mine_to_change:
+			keep = func(t: int): _keep_turns(sha, t)
+		else:
+			only_now = "Turned just for now: only %s can save it turned." % l.who(scope, author)
+		var photo := ImageViewerScreen.photo_button(nav, 260, func(): return ImageViewerScreen.make(sha, turns, keep, only_now))
+		photo.name = "Receipt"
+		c.add_child(photo)
+		var note := UiKit.label("Loading photo…", 14, UiKit.MUTED)
 		c.add_child(note)
-		_load_receipt(receipt.sha256, tex, note)
+		_load_receipt(sha, turns, photo, note)
 
-	if not deleted:
+	if not deleted and mine_to_change:
 		var del := UiKit.link_button("Delete expense", UiKit.DANGER)
 		del.pressed.connect(func():
 			confirm("Delete expense", "Delete \"%s\"? It will stop counting toward balances for everyone." % Merge.value(row, "description"),
@@ -140,21 +162,35 @@ func _fill(c: Container) -> void:
 		c.add_child(p)
 
 
-func _load_receipt(sha: String, tex: TextureRect, note: Label) -> void:
-	if _textures.has(sha):
-		tex.texture = _textures[sha]
-		note.text = ""
+func _load_receipt(sha: String, turns: int, photo: Button, note: Label) -> void:
+	var key := "%s/%d" % [sha, turns]
+	if _textures.has(key):
+		ImageViewerScreen.show_photo(photo, _textures[key])
+		note.text = TAP_HINT
 		return
 	var bytes: PackedByteArray = await app.blobs.fetch(sha)
-	if not is_instance_valid(tex):
+	if not is_instance_valid(photo):
 		return
 	if bytes.is_empty():
+		ImageViewerScreen.show_photo(photo, null)
 		note.text = "The photo isn't available yet: it's still uploading from the other device, or you're offline."
 		return
-	var t := Receipts.texture(bytes)
-	_textures[sha] = t
-	tex.texture = t
-	note.text = ""
+	var t := Receipts.texture(bytes, turns)
+	_textures[key] = t
+	ImageViewerScreen.show_photo(photo, t)
+	note.text = TAP_HINT if t else "This photo can't be shown."
+
+
+## The photo was turned in the viewer: keep it that way (one change, made when
+## the viewer closes). Not if the photo was swapped for another meanwhile.
+func _keep_turns(sha: String, turns: int) -> void:
+	var row := app.store.get_row(expense_id) if app.is_signed_in() else {}
+	var receipt: Variant = Merge.value(row, "receipt") if not row.is_empty() else null
+	if not (receipt is Dictionary) or receipt.sha256 != sha or Receipts.turns_of(receipt) == turns:
+		return
+	var r := ledger().update_expense(expense_id, {"receipt": Receipts.with_turns(receipt, turns)})
+	if not r.ok and nav and is_instance_valid(nav):
+		nav.toast(friendly(r.error), 5.0, "pout")
 
 
 func _send() -> void:

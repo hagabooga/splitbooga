@@ -44,6 +44,59 @@ func sign_in(app: ClientApp, email: String, display_name: String, username: Stri
 	check(u.ok, "username for %s: %s" % [email, str(u)])
 
 
+func http_get(path: String, headers: PackedStringArray = [], method: int = HTTPClient.METHOD_GET) -> Dictionary:
+	var req := HTTPRequest.new()
+	tree.root.add_child(req)
+	req.request("http://127.0.0.1:%d%s" % [server.http_port(), path], headers, method)
+	var res: Array = await req.request_completed
+	req.queue_free()
+	return {"code": res[1], "headers": "\n".join(res[2]).to_lower(), "body": (res[3] as PackedByteArray).get_string_from_utf8()}
+
+
+## What the browser does after Google: opens the callback, and its page
+## confirms with the poll token (as the web app's own browser can).
+func google_returns(login_id: String, poll_token: String, code: String) -> Dictionary:
+	var page := await http_get("/auth/google/callback?state=%s&code=%s" % [login_id.uri_encode(), code])
+	if page_token_in(page.body) == "":
+		return page
+	return await http_get("/auth/google/confirm?state=%s&page=%s" % [login_id.uri_encode(), page_token_in(page.body).uri_encode()],
+		["X-Login-Proof: " + poll_token])
+
+
+static func page_token_in(html: String) -> String:
+	var m := RegEx.create_from_string("name=\"page\" value=\"([^\"]+)\"").search(html)
+	return m.get_string(1) if m else ""
+
+
+## A server that can email: what it would send lands in `mails` (as decoded
+## JSON bodies, with "_headers").
+var mails: Array = []
+var mail_answer := {"status": 200, "body": "{}"}
+
+
+func start_mail_server(extra: Dictionary = {}) -> void:
+	var cfg := {"public_url": "https://boogawise.test", "resend_api_key": "re_test", "dev_auth": true}
+	cfg.merge(extra, true)
+	# (The developer sign-in refuses to run on an https address: set that after starting.)
+	var site := str(cfg.public_url)
+	cfg.public_url = ""
+	start_server(cfg)
+	server.mailer.site = site
+	server.mailer.from = "Boogawise <invites@mail.boogawise.test>"
+	server.mailer.retry_wait_s = 0.01
+	server.mailer.sender = func(headers: PackedStringArray, body: String) -> Dictionary:
+		var m: Dictionary = JSON.parse_string(body)
+		m["_headers"] = Array(headers)
+		mails.append(m)
+		return mail_answer
+
+
+## The secret in the newest email's link: "join" or "stop".
+func mailed(what: String, i: int = -1) -> String:
+	var m := RegEx.create_from_string("#join=([A-Za-z0-9_-]+)" if what == "join" else "/auth/email/stop\\?t=([A-Za-z0-9_.-]+)").search(str(mails[i].text))
+	return m.get_string(1) if m else ""
+
+
 ## How other people's apps refer to this account (a users.search result).
 func person(app: ClientApp) -> Dictionary:
 	return {"id": app.session.user_id(), "username": app.username()}

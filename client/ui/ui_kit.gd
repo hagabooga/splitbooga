@@ -1,8 +1,9 @@
 class_name UiKit
 extends RefCounted
 ## Shared look & widget factories for all screens (mobile-first). Colors are
-## a palette (light or dark, set_dark()); widgets read it when they're built,
-## so the shell rebuilds the screens after switching.
+## a palette (dark, light, or a theme people made: set_palette()); widgets
+## read it when they're built, so the shell rebuilds the screens after
+## switching (AppUi.apply_theme).
 
 static var dark := false
 # Colours from the mascot: her pastel pink hoodie (#ffc6c4; the accent is
@@ -26,45 +27,101 @@ static var PRIMARY_DISABLED := Color("#eeb4c3")
 static var DANGER_HOVER := Color("#fbeceb")
 static var DANGER_PRESSED := Color("#f6d9d6")
 static var TOAST := Color("#2f2838")
+static var TOAST_TEXT := Color("#ffffff")
 static var LINK := Color("#a33656")    # link-style buttons
+static var ON_ACCENT := Color("#ffffff")  # writing on the accent: top bar, main buttons
 
 const LIGHT := {
 	"BG": "#fff8f8", "CARD": "#ffffff", "TEXT": "#2a2433", "MUTED": "#76687a", "ACCENT": "#c4456a",
 	"ACCENT_DARK": "#a33656", "ACCENT_SOFT": "#ffe8ea", "ACCENT_2": "#89d8df", "OWED": "#127a85", "OWE": "#b45309",
 	"DANGER": "#b83a2e", "LINE": "#f0dfe1", "HOVER": "#fff0f1", "READ_ONLY": "#faf1f2", "PRIMARY_DISABLED": "#eeb4c3",
-	"DANGER_HOVER": "#fbeceb", "DANGER_PRESSED": "#f6d9d6", "TOAST": "#2f2838", "LINK": "#a33656",
+	"DANGER_HOVER": "#fbeceb", "DANGER_PRESSED": "#f6d9d6", "TOAST": "#2f2838", "TOAST_TEXT": "#ffffff", "LINK": "#a33656",
+	"ON_ACCENT": "#ffffff",
 }
 const DARK := {
 	"BG": "#15121a", "CARD": "#211b25", "TEXT": "#f3e9ee", "MUTED": "#ad9ead", "ACCENT": "#c4456a",
 	"ACCENT_DARK": "#a33656", "ACCENT_SOFT": "#3d1f2a", "ACCENT_2": "#6cc7cf", "OWED": "#6fd3dc", "OWE": "#f0a052",
 	"DANGER": "#f0705f", "LINE": "#382d3a", "HOVER": "#2c232f", "READ_ONLY": "#1b161e", "PRIMARY_DISABLED": "#5e3546",
-	"DANGER_HOVER": "#3a2321", "DANGER_PRESSED": "#4a2a27", "TOAST": "#40353f", "LINK": "#ff9bb8",
+	"DANGER_HOVER": "#3a2321", "DANGER_PRESSED": "#4a2a27", "TOAST": "#40353f", "TOAST_TEXT": "#ffffff", "LINK": "#ff9bb8",
+	"ON_ACCENT": "#ffffff",
 }
 
+## Every palette colour, the way the theme maker lists them:
+## [key, name, what it colours].
+const COLOR_INFO := [
+	["BG", "Background", "Behind everything"],
+	["CARD", "Cards and fields", "Lists, boxes and text fields"],
+	["TEXT", "Text", "Most of the writing"],
+	["MUTED", "Quiet text", "Hints, dates and captions"],
+	["LINE", "Lines", "Edges of cards, fields and buttons"],
+	["ACCENT", "Accent", "The top bar and main buttons"],
+	["ON_ACCENT", "Writing on the accent", "Text on the top bar and main buttons"],
+	["ACCENT_DARK", "Accent, pressed", "Main buttons while pressed"],
+	["ACCENT_SOFT", "Accent, soft", "Pressed buttons and picked items"],
+	["PRIMARY_DISABLED", "Main button, not ready", "Main buttons that can't be pressed yet"],
+	["ACCENT_2", "Loading bar", "The bar under the top bar while syncing"],
+	["LINK", "Links", "Buttons that look like links"],
+	["OWED", "You're owed", "Money coming to you"],
+	["OWE", "You owe", "Money you owe, and \"not synced yet\""],
+	["DANGER", "Danger", "Delete buttons and errors"],
+	["DANGER_HOVER", "Danger, under the pointer", "Delete buttons with the mouse over them"],
+	["DANGER_PRESSED", "Danger, pressed", "Delete buttons while pressed"],
+	["HOVER", "Under the pointer", "Buttons and cards with the mouse over them"],
+	["READ_ONLY", "Can't change", "Fields and buttons that are switched off"],
+	["TOAST", "Messages", "The short messages at the bottom"],
+	["TOAST_TEXT", "Writing on messages", "Text of those messages"],
+]
 
-## Switches the palette (then rebuild the theme and the screens).
+
+## Switches to the built-in dark or light palette.
 static func set_dark(on: bool) -> void:
-	dark = on
-	var p: Dictionary = DARK if on else LIGHT
-	BG = Color(p.BG)
-	CARD = Color(p.CARD)
-	TEXT = Color(p.TEXT)
-	MUTED = Color(p.MUTED)
-	ACCENT = Color(p.ACCENT)
-	ACCENT_DARK = Color(p.ACCENT_DARK)
-	ACCENT_SOFT = Color(p.ACCENT_SOFT)
-	ACCENT_2 = Color(p.ACCENT_2)
-	OWED = Color(p.OWED)
-	OWE = Color(p.OWE)
-	DANGER = Color(p.DANGER)
-	LINE = Color(p.LINE)
-	HOVER = Color(p.HOVER)
-	READ_ONLY = Color(p.READ_ONLY)
-	PRIMARY_DISABLED = Color(p.PRIMARY_DISABLED)
-	DANGER_HOVER = Color(p.DANGER_HOVER)
-	DANGER_PRESSED = Color(p.DANGER_PRESSED)
-	TOAST = Color(p.TOAST)
-	LINK = Color(p.LINK)
+	set_palette(DARK if on else LIGHT)
+
+
+## Switches the palette: {KEY: Color or "#rrggbb"} (keys not given keep their
+## colour). Then rebuild the theme and the screens (AppUi.apply_theme).
+static func set_palette(p: Dictionary) -> void:
+	BG = _pick(p, "BG", BG)
+	CARD = _pick(p, "CARD", CARD)
+	TEXT = _pick(p, "TEXT", TEXT)
+	MUTED = _pick(p, "MUTED", MUTED)
+	ACCENT = _pick(p, "ACCENT", ACCENT)
+	ACCENT_DARK = _pick(p, "ACCENT_DARK", ACCENT_DARK)
+	ACCENT_SOFT = _pick(p, "ACCENT_SOFT", ACCENT_SOFT)
+	ACCENT_2 = _pick(p, "ACCENT_2", ACCENT_2)
+	OWED = _pick(p, "OWED", OWED)
+	OWE = _pick(p, "OWE", OWE)
+	DANGER = _pick(p, "DANGER", DANGER)
+	LINE = _pick(p, "LINE", LINE)
+	HOVER = _pick(p, "HOVER", HOVER)
+	READ_ONLY = _pick(p, "READ_ONLY", READ_ONLY)
+	PRIMARY_DISABLED = _pick(p, "PRIMARY_DISABLED", PRIMARY_DISABLED)
+	DANGER_HOVER = _pick(p, "DANGER_HOVER", DANGER_HOVER)
+	DANGER_PRESSED = _pick(p, "DANGER_PRESSED", DANGER_PRESSED)
+	TOAST = _pick(p, "TOAST", TOAST)
+	TOAST_TEXT = _pick(p, "TOAST_TEXT", TOAST_TEXT)
+	LINK = _pick(p, "LINK", LINK)
+	ON_ACCENT = _pick(p, "ON_ACCENT", ON_ACCENT)
+	dark = BG.get_luminance() < 0.5
+
+
+## The palette in use: {KEY: Color}.
+static func palette() -> Dictionary:
+	return {
+		"BG": BG, "CARD": CARD, "TEXT": TEXT, "MUTED": MUTED, "ACCENT": ACCENT, "ACCENT_DARK": ACCENT_DARK,
+		"ACCENT_SOFT": ACCENT_SOFT, "ACCENT_2": ACCENT_2, "OWED": OWED, "OWE": OWE, "DANGER": DANGER, "LINE": LINE,
+		"HOVER": HOVER, "READ_ONLY": READ_ONLY, "PRIMARY_DISABLED": PRIMARY_DISABLED, "DANGER_HOVER": DANGER_HOVER,
+		"DANGER_PRESSED": DANGER_PRESSED, "TOAST": TOAST, "TOAST_TEXT": TOAST_TEXT, "LINK": LINK, "ON_ACCENT": ON_ACCENT,
+	}
+
+
+static func _pick(p: Dictionary, key: String, now: Color) -> Color:
+	if not p.has(key):
+		return now
+	var v: Variant = p[key]
+	if v is Color:
+		return v
+	return Color(str(v)) if Color.html_is_valid(str(v)) else now
 
 const CATEGORIES := ["General", "Food & drink", "Groceries", "Transport", "Housing", "Utilities", "Entertainment", "Shopping", "Travel", "Other"]
 
@@ -117,7 +174,7 @@ static func set_primary(b: Button, on: bool) -> void:
 		b.add_theme_stylebox_override("hover", box(ACCENT_DARK, 12, 12))
 		b.add_theme_stylebox_override("pressed", box(ACCENT_DARK, 12, 12))
 		for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-			b.add_theme_color_override(state, Color.WHITE)
+			b.add_theme_color_override(state, ON_ACCENT)
 	else:
 		for st in ["normal", "hover", "pressed"]:
 			b.remove_theme_stylebox_override(st)
@@ -136,7 +193,60 @@ static func button(text: String, primary: bool = false) -> Button:
 		b.add_theme_stylebox_override("focus", box(Color(0, 0, 0, 0), 12, 12, ACCENT_DARK))
 		b.add_theme_stylebox_override("disabled", box(PRIMARY_DISABLED, 12, 12))
 		for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
-			b.add_theme_color_override(state, Color.WHITE)
+			b.add_theme_color_override(state, ON_ACCENT)
+	return b
+
+
+# Drawn from text, so they stay sharp on every screen. Google's logo as Google
+# publishes it; the others are white, to take the colour of the button's text.
+const ICON_GOOGLE := """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="24" height="24">
+<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>"""
+const ICON_EMAIL := """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M3.5 6.5 L12 13 L20.5 6.5"/></svg>"""
+const ICON_SIZE := 22
+static var _icons := {}
+
+
+static func icon(svg: String) -> Texture2D:
+	if not _icons.has(svg):
+		var img := Image.new()
+		if img.load_svg_from_string(svg, 4.0) != OK:
+			return null
+		img.generate_mipmaps()
+		_icons[svg] = ImageTexture.create_from_image(img)
+	return _icons[svg]
+
+
+## An icon at the left edge of a button, in `color` (white = as drawn).
+static func set_icon(b: Button, svg: String, color: Color) -> void:
+	b.icon = icon(svg)
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	b.add_theme_constant_override("icon_max_width", ICON_SIZE)
+	for state in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_focus_color", "icon_hover_pressed_color"]:
+		b.add_theme_color_override(state, color)
+	b.add_theme_color_override("icon_disabled_color", Color(color, 0.45))
+
+
+## Google's sign-in button. Its colours are Google's (their rules: the logo in
+## its own colours, on white, never on ours), so it's the same in every theme.
+static func google_button(text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size.y = 52
+	var line := Color("#747775")
+	b.add_theme_stylebox_override("normal", box(Color.WHITE, 12, 12, line))
+	b.add_theme_stylebox_override("hover", box(Color("#f1f3f4"), 12, 12, line))
+	b.add_theme_stylebox_override("pressed", box(Color("#e3e5e8"), 12, 12, line))
+	b.add_theme_stylebox_override("focus", box(Color(0, 0, 0, 0), 12, 12, ACCENT))
+	b.add_theme_stylebox_override("disabled", box(Color("#e6e3e6"), 12, 12, line))
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		b.add_theme_color_override(state, Color("#1f1f1f"))
+	b.add_theme_color_override("font_disabled_color", Color("#6f6c70"))
+	set_icon(b, ICON_GOOGLE, Color.WHITE)
 	return b
 
 
@@ -422,8 +532,38 @@ static func position_color(net: Dictionary) -> Color:
 	return OWED if pos >= neg else OWE
 
 
+## Inter (client/fonts, SIL Open Font License): unlike Godot's own font it has
+## every currency sign, and browsers have no other font to fall back on. The
+## built-in one still fills in what Inter lacks (Hebrew). Read as it is (its
+## .import says "keep"), like the mascot.
+const FONT_FILE := "res://client/fonts/Inter.ttf"
+const FONT_WEIGHT := 500
+static var _font: Font
+
+
+static func font() -> Font:
+	if _font != null:
+		return _font
+	var bytes := FileAccess.get_file_as_bytes(FONT_FILE)
+	if bytes.is_empty():
+		return ThemeDB.fallback_font
+	var inter := FontFile.new()
+	inter.data = bytes
+	var v := FontVariation.new()
+	v.base_font = inter
+	# (By tag: names like "wght" are ignored without a word.) tnum: digits all
+	# equally wide, so amounts line up.
+	var ts := TextServerManager.get_primary_interface()
+	v.variation_opentype = {ts.name_to_tag("wght"): FONT_WEIGHT}
+	v.opentype_features = {ts.name_to_tag("tnum"): 1}
+	v.fallbacks = [ThemeDB.fallback_font]
+	_font = v
+	return _font
+
+
 static func make_theme() -> Theme:
 	var t := Theme.new()
+	t.default_font = font()
 	t.default_font_size = 18
 	for type in ["Label", "Button", "LineEdit", "TextEdit", "OptionButton", "CheckBox", "CheckButton"]:
 		t.set_color("font_color", type, TEXT)

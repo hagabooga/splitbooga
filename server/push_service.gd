@@ -40,6 +40,28 @@ func _init(p_db: ServerDB, p_host: Node, key_pem_b64: String, p_subject: String)
 	_public_b64 = _b64url(raw_public_key(key))
 
 
+## The push services browsers use. The server calls the address a device gives
+## it, so only these are accepted: any other could point it at machines on its
+## own network. ("*." = any name below it.)
+const HOSTS := ["fcm.googleapis.com", "updates.push.services.mozilla.com", "*.push.services.mozilla.com", "*.push.apple.com", "*.notify.windows.com"]
+var extra_hosts: Array = []  # tests
+
+
+## Whether `endpoint` is an address of a known push service.
+func is_push_endpoint(endpoint: Variant) -> bool:
+	if not (endpoint is String) or endpoint.length() > 1000:
+		return false
+	var re := RegEx.create_from_string("^https://([a-z0-9.-]+)/[A-Za-z0-9._~:/?&=%+,;@!$*-]*$")
+	var m := re.search(endpoint)
+	if m == null or m.get_end() != endpoint.length():
+		return false
+	var name := m.get_string(1)
+	for h: String in HOSTS + extra_hosts:
+		if name == h or (h.begins_with("*.") and name.ends_with(h.substr(1))):
+			return true
+	return false
+
+
 func configured() -> bool:
 	return _key != null and _public_b64 != ""
 
@@ -105,6 +127,7 @@ func _jwt_for(endpoint: String) -> String:
 func _send_http(endpoint: String, headers: PackedStringArray) -> int:
 	var req := HTTPRequest.new()
 	req.timeout = 20.0
+	req.max_redirects = 0  # never on to an address we didn't check
 	host.add_child(req)
 	if req.request(endpoint, headers, HTTPClient.METHOD_POST, "") != OK:
 		req.queue_free()

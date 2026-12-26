@@ -202,6 +202,8 @@ func _apply(e: Dictionary, live: bool = false) -> Array:
 				if ids.has(o.op_id):
 					touched_ids[o.id] = true
 					scopes[o.scope] = true
+					if e.k == "ack":
+						_fold(o)
 				else:
 					keep.append(o)
 			outbox = keep
@@ -258,6 +260,18 @@ func _apply(e: Dictionary, live: bool = false) -> Array:
 		for id in touched_ids:
 			_recompute(id)
 	return scopes.keys()
+
+
+## The server took this op: it's part of the confirmed state from now on, as
+## the server merged it the same way. (Otherwise a new expense would vanish,
+## and an edit would undo itself, until the next pull brings the server's
+## copy, which merges in on top; offline, that could be a long while.)
+func _fold(op: Dictionary) -> void:
+	var row: Variant = confirmed.get(op.id)
+	if row == null:
+		row = Merge.new_row(op.id, op.type, op.scope)
+		confirmed[op.id] = row
+	Merge.apply_op(row, op)
 
 
 func _rebuild_view() -> void:

@@ -6,7 +6,8 @@ extends SceneTree
 ##
 ## Writes icon.png (project / desktop / browser tab icon, rounded corners),
 ## client/ui/icons/pwa_*.png (installed web app; square, the phone rounds
-## them) and client/ui/icons/splash.png (start-up screen).
+## them) and client/ui/icons/splash.png (the loading screen: the icon and
+## "Boogawise" on the boot splash colour; the web app shows it while loading).
 
 const RENDER := 1024
 const BG_LEFT := Color("#93dae0")    # her skirt
@@ -30,9 +31,48 @@ func _run() -> void:
 		img.save_png("res://client/ui/icons/pwa_%d.png" % size)
 	var round := _rounded(icon, 512, 0.22)
 	round.save_png("res://icon.png")
-	_rounded(icon, 256, 0.22).save_png("res://client/ui/icons/splash.png")
+	(await _splash(icon)).save_png("res://client/ui/icons/splash.png")
 	print("icons written")
 	quit()
+
+
+## The loading screen: the rounded icon with the app's name under it, on the
+## boot splash colour (so it blends into the screen around it).
+func _splash(icon: Image) -> Image:
+	var w := 720
+	var h := 860
+	var vp := SubViewport.new()
+	vp.size = Vector2i(w, h)
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	root.add_child(vp)
+	var bg := ColorRect.new()
+	bg.color = ProjectSettings.get_setting("application/boot_splash/bg_color", Color("#c4456a"))
+	bg.size = Vector2(w, h)
+	vp.add_child(bg)
+	var pic := TextureRect.new()
+	pic.texture = ImageTexture.create_from_image(_rounded(icon, 512, 0.22))
+	pic.position = Vector2((w - 512) / 2.0, 40)
+	pic.size = Vector2(512, 512)
+	vp.add_child(pic)
+	var bold := FontVariation.new()
+	bold.base_font = ThemeDB.fallback_font
+	bold.variation_embolden = 0.9
+	var name := Label.new()
+	name.text = "Boogawise"
+	name.add_theme_font_override("font", bold)
+	name.add_theme_font_size_override("font_size", 128)
+	name.add_theme_color_override("font_color", Color.WHITE)
+	name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name.position = Vector2(0, 590)
+	name.size = Vector2(w, 200)
+	vp.add_child(name)
+	for _i in 3:
+		await process_frame
+	await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	vp.queue_free()
+	img.resize(w / 2, h / 2, Image.INTERPOLATE_LANCZOS)
+	return img
 
 
 ## Her head and shoulders, front on, on a transparent background.

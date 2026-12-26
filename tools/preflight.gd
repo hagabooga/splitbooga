@@ -8,7 +8,7 @@ var todo := 0
 
 
 func _initialize() -> void:
-	print("\nsplitbooga pre-export check\n")
+	print("\nBoogawise pre-export check\n")
 	_project()
 	_templates()
 	_presets()
@@ -34,9 +34,9 @@ func _note(msg: String) -> void:
 
 func _project() -> void:
 	print("Project")
-	var url := _setting_override("splitbooga", "server_url.template")
+	var url := _setting_override("boogawise", "server_url.template")
 	if url == "" or not url.begins_with("wss://"):
-		_todo("project.godot [splitbooga] server_url.template must be wss://YOUR-DOMAIN/ws (exported builds use it)")
+		_todo("project.godot [boogawise] server_url.template must be wss://YOUR-DOMAIN/ws (exported builds use it)")
 	elif url.contains("example.com"):
 		_todo("server_url.template is still the placeholder (%s): set your real domain" % url)
 	else:
@@ -148,7 +148,7 @@ func _deploy() -> void:
 		_ok("Google OAuth client set")
 	_note("Google OAuth redirect URIs: http://localhost:8081/auth/google/callback (this PC) and https://%s/auth/google/callback (hosting)" % (domain if domain != "" and not domain.begins_with("yourname") else "YOUR-DOMAIN"))
 	_note("router: forward TCP 80 + 443 to this PC (not 8080/8081)")
-	_note("Linux VPS instead? use deploy/Caddyfile + deploy/splitbooga.service")
+	_note("Linux VPS instead? use deploy/Caddyfile + deploy/boogawise.service")
 
 
 ## Raw value of a feature-override key (ProjectSettings resolves overrides

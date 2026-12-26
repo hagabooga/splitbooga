@@ -37,6 +37,23 @@ func refresh() -> void:
 	pass
 
 
+## Back was pressed on this screen (it's about to go): the moment to hand
+## something to the screen below. Not called on sign-out.
+func closing() -> void:
+	pass
+
+
+## The colours changed (Account > Theme): builds the screen again in the new
+## ones, in place and scrolled where it was. A screen holding typed-in values
+## that build() wouldn't bring back keeps them by overriding this.
+func restyle() -> void:
+	var keep := scroll_vertical
+	clear(body)
+	_error = null
+	build()
+	set_deferred("scroll_vertical", keep)
+
+
 ## Optional top-bar button: {"text": String, "fn": Callable}, or {}.
 func action() -> Dictionary:
 	return {}
@@ -44,6 +61,11 @@ func action() -> Dictionary:
 
 func ledger() -> Ledger:
 	return app.ledger
+
+
+## Whether the mascot stays in view on this screen (a full-screen photo: no).
+func wants_mascot() -> bool:
+	return true
 
 
 ## Extra room at the end, so the last things can be scrolled clear of the mascot.
@@ -90,6 +112,20 @@ func confirm(title_text: String, message: String, ok_text: String, on_ok: Callab
 	dlg.dialog_autowrap = true
 	dlg.min_size = Vector2i(320, 0)
 	dlg.confirmed.connect(on_ok)
+	dlg.visibility_changed.connect(func():
+		if not dlg.visible:
+			dlg.queue_free())
+	add_child(dlg)
+	dlg.popup_centered()
+
+
+## A message with just an OK button.
+func alert(title_text: String, message: String) -> void:
+	var dlg := AcceptDialog.new()
+	dlg.title = title_text
+	dlg.dialog_text = message
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(320, 0)
 	dlg.visibility_changed.connect(func():
 		if not dlg.visible:
 			dlg.queue_free())
@@ -182,6 +218,50 @@ static func friendly(code: String) -> String:
 			return "Add people by their username (update the app)."
 		"owner_only":
 			return "Only the person who created this group can do that."
+		"not_author", "author_immutable", "author_must_be_self":
+			return "Only the person who added it can change it."
+		"invite_gone":
+			return "This invite has run out or was already used. Ask for a new one."
+		"already_invited":
+			return "Somebody in this group already has that address. See People."
+		"already_listed":
+			return "That address is on the list already."
+		"invited_recently":
+			return "That address was already invited today. Try again tomorrow."
+		"invite_limit":
+			return "You've sent today's maximum of invites. Try again tomorrow."
+		"invite_limit_all":
+			return "Boogawise has sent all the emails it can for today. Try again tomorrow."
+		"email_stopped":
+			return "That person asked not to get emails from Boogawise. Ask for their username instead."
+		"wrong_login":
+			return "That email address and password don't match. No password yet? Choose \"Forgot your password?\" to make one, or use Google."
+		"too_many_tries":
+			return "Too many wrong tries. Wait 15 minutes, or choose \"Forgot your password?\"."
+		"too_many_codes":
+			return "Too many codes were asked for. Try again later."
+		"wrong_code":
+			return "That's not the code from the email. Check it and try again."
+		"code_expired":
+			return "That code doesn't work any more. Send another one."
+		"code_not_sent":
+			return "The email couldn't be sent. Try again in a moment."
+		"passwords_off":
+			return "This server only has Google sign-in."
+		"try_again":
+			return "That didn't work. Please try again."
+		"password_too_short":
+			return "Use at least %d characters." % PasswordKey.MIN_LENGTH
+		"password_too_long":
+			return "Use at most %d characters." % PasswordKey.MAX_LENGTH
+		"password_too_easy":
+			return "That password is easy to guess. Try a few unrelated words."
+		"email_not_configured":
+			return "This server can't send emails."
+		"email_failed":
+			return "They're in the group, but the email couldn't be sent. Try again in a moment."
+		"not_synced":
+			return "This group hasn't synced yet. Try again in a moment."
 		"nothing_owed":
 			return "They don't owe you anything in this group right now."
 		"reminded_recently":

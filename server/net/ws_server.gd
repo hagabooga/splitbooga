@@ -13,6 +13,9 @@ class Conn extends RefCounted:
 	var id: int
 	var ws: WebSocketPeer
 	var ip: String
+	## Whose limits this counts for: the visitor's internet address (behind
+	## Caddy, which passes it on as /ws?ip=...; for IPv6 the network it's in).
+	var place := ""
 	var opened_ms: int
 	var open := false
 	var closed := false
@@ -79,6 +82,7 @@ func poll() -> void:
 		ws.inbound_buffer_size = INBOUND_BUFFER
 		ws.outbound_buffer_size = OUTBOUND_BUFFER
 		ws.max_queued_packets = 4096
+		ws.heartbeat_interval = 30.0  # notices dead phones; keeps a proxy (Cloudflare: 100 s) from closing quiet ones
 		if ws.accept_stream(stream) != OK:
 			continue
 		var c := Conn.new()
@@ -99,6 +103,7 @@ func poll() -> void:
 			WebSocketPeer.STATE_OPEN:
 				if not c.open:
 					c.open = true
+					c.place = place_of(c.ws.get_requested_url(), c.ip)
 					if on_open.is_valid():
 						on_open.call(c)
 				while c.ws.get_available_packet_count() > 0:
@@ -107,6 +112,19 @@ func poll() -> void:
 						on_message.call(c, pkt.get_string_from_utf8())
 			WebSocketPeer.STATE_CLOSED:
 				_drop(c)
+
+
+static func place_of(url: String, peer: String) -> String:
+	var ip := url.get_slice("?ip=", 1).uri_decode() if url.contains("?ip=") else peer
+	if not ip.is_valid_ip_address() or not ["127.0.0.1", "::1", "0:0:0:0:0:0:0:1"].has(peer):  # (only Caddy may say so)
+		ip = peer
+	if not ip.contains(":"):
+		return ip
+	# One IPv6 household has 2^64 addresses: count its network (the first 4 groups).
+	var head := ip.get_slice("::", 0).split(":", false)
+	while head.size() < 4 and ip.contains("::"):
+		head.append("0")
+	return ":".join(head.slice(0, 4)).to_lower()
 
 
 func send(c: Conn, text: String) -> void:

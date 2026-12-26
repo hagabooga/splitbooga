@@ -1,17 +1,38 @@
-# splitbooga
+# Boogawise
 
 An offline-first expense-splitting app. Client **and** backend are written in
-Godot 4.8 GDScript in one project. You sign in with Google, pick a username,
+Godot 4.8 GDScript in one project. You sign in (Google, or email and password), pick a username,
 create groups and add people by searching their username. The app works
 offline and syncs when the connection returns.
 
+It used to be called splitbooga. What was saved under that name carries over
+by itself:
+- on a PC, the data folder (`%APPDATA%\Godot\app_userdata\splitbooga` →
+  `...\Boogawise`, moved the first time the new version starts);
+- the database file (`splitbooga.db` → `boogawise.db`);
+- sign-ins, so nobody has to sign in again;
+- the backups folder (`OneDrive\splitbooga-backups` → `boogawise-backups`);
+  old `splitbooga-*.sbk` backups are still restored and pruned;
+- the web app's cached files;
+- the firewall rule.
+
+The Android app has a new package name (`com.boogawise.app`), so it installs
+next to the old one. Remove the old one and sign in again: the data comes back
+from the server.
+
 ## Features
 
-- **Sign-in:** Google sign-in only, with no passwords.
+- **Sign-in:** with Google, or with an email address and a password (needs the
+  email setup below). Both can belong to the same account.
 - **Profile:** a new account first picks a username (unique, 3-20 characters:
   letters, numbers, _ or .). You can change it later under Account.
 - **Groups:** create a group, search people by username and add them. Everyone
   in a group is shown by their current username.
+- **Inviting by email:** type a name and an address, in a group or while making
+  one. The person is in the group
+  right away, so you can split costs with them, and gets an email with a link to
+  join. The link works once, for 14 days. They can make an account with Google
+  or with a password, with that address or another one.
 - **Expenses:**
   - split equally, by exact amounts, by percentages or by shares;
   - one payer or several;
@@ -35,8 +56,19 @@ offline and syncs when the connection returns.
 - **Search and filter** a group's expenses and payments by text, person,
   category (or payments only) and month.
 - **Export** a group as a spreadsheet (CSV, opens in Excel/Sheets/Numbers).
+- **Who may change what:**
+  - an expense, a payment or a repeating expense can be edited, deleted or
+    restored only by whoever added it. Others see "Added by …", without the
+    Edit and Delete buttons, and the server refuses the change anyway;
+  - once that person has left the group, anyone in it may;
+  - group settings (name, currency, simplify debts) stay open to everyone in
+    the group;
+  - anyone can comment.
 - **Comments and activity:** comments on expenses, plus an activity feed per
-  group.
+  group that records every change and says what changed, e.g. "alice edited
+  "Dinner out": amount from €90.00 to €120.00, date from Jan 5 to Jan 6" or
+  "bob changed the default currency from EUR to USD". This covers expenses,
+  payments, repeating expenses, comments, members and group settings.
 - **Notifications** (web app): when someone adds an expense, a payment or a
   comment, or adds you to a group. Turn them on under Account. On iPhone/iPad
   the site must be added to the Home Screen first (Apple's rule).
@@ -50,9 +82,12 @@ offline and syncs when the connection returns.
   visit (its service worker keeps the files). On iPhone,
   Safari clears a website's data after 7 days without a visit unless it's on
   the Home Screen.
-- **Dark mode** by default; Account → Appearance switches to light or to the
-  device's setting.
-  The colours come from the mascot (her pink hoodie, teal skirt, dark hair).
+- **Themes:** the same as the device (dark or light) by default; Account →
+  Theme switches to dark, light, or a theme of your own. You can keep up to 5 themes,
+  each with a name and a colour picked for each of the app's 21 colours, with a
+  live preview. Themes are kept on the device. Switching recolours the screen
+  you're on, without going back to the start.
+  The built-in colours come from the mascot (her pink hoodie, teal skirt, dark hair).
 - **Mascot:** a little 3D girl, in the bottom corner at first (`client/ui/mascot.gd`).
   Drag her anywhere below the top bar and pinch her bigger or smaller (the
   mouse wheel over her on a computer); each device remembers both. Tap her
@@ -67,8 +102,9 @@ offline and syncs when the connection returns.
   compressed once at build time; an app update doesn't re-download it.
 - **Tests on GitHub:** `.github/workflows/tests.yml` runs the whole suite on
   every push and pull request.
-- **Privacy page** at `https://<your domain>/privacy.html` (from
-  `deploy/site/privacy.html`, with DOMAIN and CONTACT_EMAIL from settings.env).
+- **Privacy policy, terms of use and security.txt** at
+  `https://<your domain>/privacy.html`, `/terms.html` and
+  `/.well-known/security.txt` (from `deploy/site/`, with DOMAIN and CONTACT_EMAIL from settings.env).
 
 Screens are in `client/ui/screens/`: sign in, profile setup, groups (with the
 People tab), person, new group, group, add/edit expense, expense details,
@@ -78,13 +114,61 @@ settle up, people, activity, group settings and account.
 
 - **Backups:** every day, encrypted with BACKUP_PASSWORD (created in
   settings.env on the first run: keep a copy in a password manager), to your
-  OneDrive folder\splitbooga-backups (or BACKUP_DIR). The newest 14 are kept.
+  OneDrive folder\boogawise-backups (or BACKUP_DIR). The newest 14 are kept.
   `run restore` (with host.bat closed) puts the newest back; the current data is
   kept next to it.
 - **Notifications** need PUSH_KEY in settings.env, which `run host` creates
   with Node.js (or Git's openssl) the first time.
 - `server.log` next to the database records sign-ins, errors reported by the
   apps, backups and push problems.
+- **Moving to a new domain** (this one moved from splitbooga.duckdns.org to
+  boogawise.duckdns.org, then to boogawise.app): set DOMAIN to the new name and list the old one in
+  OLD_DOMAINS. Then add `https://NEW-NAME/auth/google/callback` to the Google
+  client's redirect URIs **first**, and start host.bat again (sign-in on every
+  address goes through the new name's redirect URI).
+  - A domain of your own (boogawise.app, on Cloudflare) needs one DNS record:
+    `CNAME`, name `@`, target the DuckDNS name, proxy status **DNS only** (grey
+    cloud). DuckDNS keeps following the home IP and the domain follows DuckDNS,
+    so keep the DuckDNS name in OLD_DOMAINS.
+  - Cloudflare's proxy (orange cloud) works too, and is safer. First set SSL/TLS
+    to **Full (strict)**, then switch the record to Proxied and start host.bat
+    again: it notices, and from then on only Cloudflare can reach that domain on
+    this PC. Turn the proxy off again and host.bat needs another restart.
+  - Old names go straight to this PC, around the proxy. When nobody uses them any
+    more, OLD_DOMAINS_OFF=1 stops serving them (DuckDNS is still updated).
+  - Both names keep working: Caddy serves both, DuckDNS keeps both pointed at
+    this PC, and sign-in on the old one still returns to it.
+  - A browser keeps a separate copy of the app's data for each address. On a
+    new address, someone signs in once and their groups come back from the
+    server.
+
+### Hosting on a free cloud server (`run deploy`)
+
+Any Ubuntu/Debian **x86_64** server works (the SQLite add-on has no ARM Linux
+build). Oracle Cloud's Always Free VM is a good fit (1 GB RAM, public IP
+included):
+
+1. `run deploy` (no address): creates this PC's deploy key and prints its
+   public half.
+2. [cloud.oracle.com](https://cloud.oracle.com): sign up (a card is asked for
+   verification). Compute > Instances > Create: image **Ubuntu 24.04**, shape
+   **VM.Standard.E2.1.Micro** (Always Free), a public IPv4 address, and paste
+   the deploy key under SSH keys. Copy the instance's public IP.
+3. Networking > Virtual cloud networks > your VCN > its subnet > Default
+   security list > Add ingress rules: source `0.0.0.0/0`, TCP, destination
+   ports `80,443`.
+4. Close host.bat, then `run deploy ubuntu@<public IP>`. It builds the app and
+   server, uploads them, installs Caddy and a systemd service, opens the
+   server's own firewall, moves your data over (first time only), and points
+   the DuckDNS name at the server. Google sign-in keeps working (same domain).
+5. Updates: `run deploy ubuntu@<public IP>` again. The data stays on the server
+   (`/var/lib/boogawise`), backups in `/var/lib/boogawise-backups`.
+
+After a deploy, settings.env has `HOSTED_ON=...` and `run host` refuses to
+start, so the name isn't pointed back at this PC by accident. Oracle may stop
+an Always Free VM it considers idle for a week; upgrading the account to Pay
+As You Go (Always Free resources stay free; set a budget alert) is the usual
+way to avoid that.
 
 ## Quick start (Windows)
 
@@ -147,6 +231,11 @@ lives apart from hosted data (`user://dev_server` vs `user://server`).
   2. Google redirects to the server's `/auth/google/callback`.
   3. The server exchanges the code (with PKCE) and verifies the ID-token claims.
   4. The app polls for its session.
+- **Email and password** (`PasswordAuth`, `PasswordKey`): the app turns the
+  password into a key on the device (PBKDF2-HMAC-SHA256, 600,000 rounds), adds a
+  one-time challenge from the server and seals both with the server's public key.
+  An 8-digit code by email proves the address, for a new account and for a
+  forgotten password alike.
 - **Membership is by username.** Searching (`users.search`) and picking or
   changing a username (`profile.set_username`) need a connection, because only
   the server knows which names are taken. Once you have found someone, adding
@@ -172,6 +261,18 @@ two different emails, pick a username in each, create a group in one, and
 add the other by searching their username. Then stop the server, make
 changes in both windows, and start it again: both clients converge.
 
+## Email setup (invites and passwords)
+
+Optional. Without it there are no email invites, and Google is the only sign-in.
+
+1. Make an account at [resend.com](https://resend.com) and add a domain, such as
+   `mail.YOUR-DOMAIN`, with the DNS records it shows.
+2. Create an API key with **Sending access** for that domain only.
+3. Put it in `settings.env` as `RESEND_API_KEY=` and restart `run host`. Set
+   `EMAIL_FROM` too if the sender isn't `invites@mail.YOUR-DOMAIN`.
+
+It needs a public https address (`DOMAIN`), because the emails link to it.
+
 ## Google sign-in setup
 
 Run **`run google`**. It prints these steps and opens `settings.env` for you.
@@ -191,7 +292,7 @@ Run **`run google`**. It prints these steps and opens `settings.env` for you.
    - `https://YOUR-DOMAIN/auth/google/callback` for hosting (add it later)
 4. Paste the **Client ID** and **Client secret** into `settings.env`. It's
    private and git ignores it.
-5. Close any running splitbooga server, then `run` (browser) or `run app`
+5. Close any running Boogawise server, then `run` (browser) or `run app`
    (windows). The **Sign in with Google** button is now enabled.
 
 **On this PC only.** Google redirects the browser to
@@ -207,7 +308,7 @@ How the flow works:
 
 A sign-in in progress survives an app restart or a page reload for 10
 minutes. When the app is a web page, the result page has a "Back to
-splitbooga" link.
+Boogawise" link.
 
 Without `run`, set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the
 server's environment. For hosting, also set `PUBLIC_URL=https://YOUR-DOMAIN`.
@@ -221,7 +322,7 @@ The app picks the first of these that applies:
    screen. Use it to point a test phone at a LAN machine
    (`ws://192.168.x.x:8080/ws`) or a tunnel.
 3. **Web builds served over HTTPS:** the same site, `wss://<that host>/ws`.
-4. **The `splitbooga/server_url` project setting:**
+4. **The `boogawise/server_url` project setting:**
    - `server_url` (`ws://127.0.0.1:8080`) when running from the editor;
    - `server_url.template` (`wss://YOUR-DOMAIN/ws`) in exported builds.
 
@@ -229,7 +330,7 @@ The app picks the first of these that applies:
 
 ```sh
 godot --headless --path . --import                 # once after adding new scripts (class cache)
-godot --headless --path . -s res://tests/run_tests.gd [-- --only=test_sync]
+godot --headless --path . -s res://tests/run_tests.gd [-- --only=test_sync] [--part=1/4]
 ```
 
 - **Unit tests** cover the money and split math, HLC, merge convergence, the
@@ -257,13 +358,13 @@ godot --headless --path . -s res://tools/preflight.gd
 
 | Preset | Output | Needs |
 |---|---|---|
-| Android | `build/android/splitbooga.apk` | export templates, JDK 17, Android SDK (set both paths in Editor Settings → Export → Android) |
+| Android | `build/android/boogawise.apk` | export templates, JDK 17, Android SDK (set both paths in Editor Settings → Export → Android) |
 | Web | `build/web/` (installable web app: works offline after the first visit) | export templates |
 | Linux Server | `build/server/` (binary, `.pck` and the SQLite `.so`) | export templates |
 | Windows (test client) | `build/windows/` | export templates (for testing the exported app locally) |
 
 From the command line:
-`godot --headless --path . --export-debug "Android" build/android/splitbooga.apk`.
+`godot --headless --path . --export-debug "Android" build/android/boogawise.apk`.
 Targets are **Android and Web**. iOS is not set up: it needs a Mac with Xcode.
 
 ### Testing the web build on your PC
@@ -301,6 +402,16 @@ server build leaves out `client/`. This was checked by inspecting the exported
 packs, and an exported Windows client was started against a local server
 without errors.
 
+### When the app doesn't start
+
+`run.ps1` adds a watchdog to the page: if the app stops drawing right after it
+opens, it's opened again once by itself; after that (or if it can't start at
+all) a panel offers **Open again** and **Repair**. Repair downloads every file of
+the app again and keeps your data. It's also under Account → Problems, along with
+installing: that opens the browser's install prompt, or says how to remove the
+installed app and install it again (a web app can't do that to itself).
+What the watchdog saw is in the server's log ("web page frozen/hung/alert/repair").
+
 ## Deploy (one domain)
 
 Everything runs on one domain behind Caddy:
@@ -312,14 +423,14 @@ Everything runs on one domain behind Caddy:
 | `https://YOUR-DOMAIN/auth/google/callback` | Google's redirect |
 
 1. Point the domain's DNS at a Linux VPS and install Caddy.
-2. Copy `build/server/*` to `/opt/splitbooga`. Install
-   `deploy/splitbooga.service` (systemd) and `/etc/splitbooga.env` (Google
+2. Copy `build/server/*` to `/opt/boogawise`. Install
+   `deploy/boogawise.service` (systemd) and `/etc/boogawise.env` (Google
    client ID and secret, `PUBLIC_URL=https://YOUR-DOMAIN`).
 3. Put your domain in `deploy/Caddyfile`, install it, and copy `build/web/*`
-   to `/srv/splitbooga/web`.
+   to `/srv/boogawise/web`.
 4. Set `server_url.template="wss://YOUR-DOMAIN/ws"` in `project.godot`, then
    export the apps.
-5. Back up `/var/lib/splitbooga/splitbooga.db` with `sqlite3 ... ".backup"`
+5. Back up `/var/lib/boogawise/boogawise.db` with `sqlite3 ... ".backup"`
    (safe while running, WAL mode), plus the `blobs/` folder.
 
 ### Server limits
@@ -332,11 +443,55 @@ These are configurable in `ServerRoot.config`:
 | Requests per connection | 30/s (burst 120) |
 | Connections that never sign in | closed after 15 min |
 | Pending Google sign-ins | 3 per connection, 5000 in total |
+| Emails | 90 a day in total (Resend's free plan allows 100), of which 60 invites |
+| Invites | 10 a day per account, 3 a day per address |
+| Sign-in codes | 5 a day per address, 10 an hour per internet address; 5 tries, 10 minutes |
+| Wrong passwords | 10 per 15 min and 60 a day per account, 40 per 15 min per internet address |
 | Receipt photos | 200 MB per user, 20 unfinished uploads |
 | Group size | 200 members |
 
 Unfinished uploads are dropped after 24 h. Photos that no expense uses are
 deleted after 7 days.
+
+## Security
+
+What protects people's data, and where it is tested (`tests/unit/test_security.gd`,
+`tests/integration/test_security_server.gd`, `test_passwords.gd`, `test_invites.gd`):
+
+- **Sign-in:** Google with PKCE, state and nonce. The browser that comes back
+  from Google must also prove it belongs to the app that started the sign-in: by
+  itself in the web app, otherwise with a 4-digit code the app shows. So a
+  sign-in link sent to someone else can't get into their account. Tokens are
+  stored hashed; signing out closes the session everywhere it is open.
+- **Passwords:** the password never leaves the device, not even inside HTTPS.
+  What is sent works once, on that connection, and only the server can open it,
+  so whoever carries the traffic (Cloudflare, say) gets nothing to guess with.
+  The key that opens it is only in memory and replaced daily. The database has a
+  salted hash. Answers are the same whether or not an address has an account.
+  Somebody guessing can't lock out a device the owner used before. A new password
+  signs out every other device and is announced by email. Google joins a password
+  account only if Google hosts that mailbox.
+  - *What this can't stop:* somebody able to change the web app's files on their
+    way (Cloudflare can, technically) or to read the person's mailbox. And like
+    any proxy, Cloudflare sees the rest of the traffic: the groups, not the password.
+- **Email invites:** nobody is added without saying yes, and the inviter isn't
+  told whether an address has an account. The address isn't shown to the group.
+  Group names that look like links or phone numbers are left out of the email.
+  Everyone can say "don't email me again".
+- **Access:** every read, change and photo is checked against the group's
+  members. Email addresses and Google names never go to other people.
+- **Input:** SQL is always parameterised, text in web pages is escaped, exported
+  spreadsheets can't contain formulas, uploads must really be photos of a sane
+  size, messages can't be nested absurdly deep, and log lines can't be forged.
+- **Outgoing calls:** push messages only go to the known push services.
+- **Limits** per account: connections, changes per hour, searches, uploads.
+- **Browser:** HTTPS only (HSTS), a content security policy, no framing.
+- **Privacy:** photos lose their hidden details before upload, logs go after
+  about a month, and deleting an account also clears the name from history.
+- The email-only developer sign-in refuses to run on a public https address.
+
+This follows common guidance (OWASP, RFC 9700 for sign-in, RFC 9116 for
+security.txt). It is not an outside audit.
 
 ## Receipt photos
 
@@ -344,6 +499,17 @@ Photos are shrunk to a 1600 px longest side and saved as JPEG. They're stored
 by their SHA-256 hash, and uploads are queued, persist across restarts and can
 resume after interruptions. Only members of a group with an expense that uses
 the photo can download it.
+
+Which way up:
+- Phone cameras often store a photo sideways, with a note (EXIF orientation)
+  saying how to turn it. Godot ignores that note, so `Receipts.prepare` turns
+  the pixels upright itself before saving.
+- Tap a receipt to see it full screen: pinch, double-tap, the mouse wheel or −/+
+  to zoom, drag to move, and the arrow button to turn it a quarter turn.
+- Turning is saved as the receipt's `turns` (quarter turns clockwise); the
+  photo itself isn't changed or uploaded again. On the edit screen, "Turn photo"
+  turns it before you save. In the viewer, the turn is saved when you close it,
+  if you added the expense. Anyone else turns it just to look.
 
 How you choose a photo depends on the platform:
 
@@ -366,8 +532,15 @@ How you choose a photo depends on the platform:
   the real Google (checked 2026-11-29), but hosting needs its own redirect URI
   `https://YOUR-DOMAIN/auth/google/callback` added to the same client.
 - **Required before store release:** account deletion (Play and App Store) and
-  Sign in with Apple, if iOS is ever added (App Store rule, because Google is
-  the only sign-in).
+  Sign in with Apple, if iOS is ever added (App Store rule for apps that offer
+  Google sign-in).
+
+## The font
+
+[Inter](https://github.com/rsms/inter) (`client/fonts/`, SIL Open Font License,
+see `OFL.txt`), with Godot's built-in font behind it. It has every currency sign
+the app offers; browsers can't borrow missing ones from the device. Emoji and
+scripts like Japanese, Arabic or Hindi still show as boxes in the web app.
 
 ## The mascot model
 
@@ -401,10 +574,10 @@ its bone axes, and undoes an A-pose, so the poses in `Mascot._make_clips()`
 
 ```
 run.bat, run.ps1        one script for running, testing, exporting and hosting
-settings.env(.example)  Google client + domain for run / run host (settings.env stays private)
+settings.env(.example)  Google client, domain, email key for run / run host (settings.env stays private)
 main.gd                 boot switch (server vs app)
 shared/                 code used by both sides (no Nodes, no SQLite)
-server/                 ServerRoot, SyncService, auth (Google), DB, blobs, ws/http
+server/                 ServerRoot, SyncService, auth (Google, passwords), Mailer + Invites, DB, blobs, ws/http
 client/                 ClientApp, Ledger, LocalStore+Journal, SyncEngine, Session,
                         BlobQueue + Receipts (photos), ImagePicker, ui/ (shell, UiKit, screens/)
 tests/                  headless test runner, unit + end-to-end tests

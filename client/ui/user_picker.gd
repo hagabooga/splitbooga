@@ -11,6 +11,10 @@ const DEBOUNCE_MS := 300
 var app: ClientApp
 var status_of: Callable = func(_u: Dictionary) -> String: return ""
 
+## func(email: String): set by an owner that can invite people by email. Typing
+## an address then offers that.
+var invite := Callable()
+
 var _query: LineEdit
 var _hint: Label
 var _results: VBoxContainer
@@ -63,6 +67,16 @@ func _search() -> void:
 	var q := Schema.username_query(typed)
 	if typed == "" or typed == "@":
 		_set_hint("")
+		return
+	var email := Schema.normalize_email(typed)
+	if email != "" and not typed.begins_with("@"):
+		if invite.is_valid():
+			_set_hint("That's an email address. If they aren't on Boogawise yet, invite them:")
+			var b := UiKit.button("Invite by email", true)
+			b.pressed.connect(func(): invite.call(email))
+			_results.add_child(b)
+		else:
+			_set_hint("People are found by username. This server can't invite them by email.")
 		return
 	if q == "":
 		_set_hint("Usernames only use letters, numbers, _ and .")

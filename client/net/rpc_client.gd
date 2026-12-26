@@ -11,6 +11,11 @@ signal event(method: String, params: Dictionary)
 class Pending extends RefCounted:
 	signal done(res: Dictionary)
 	var deadline_ms: int
+	var quiet := false
+
+
+## Requests the person isn't waiting for (background reports): not "busy".
+const QUIET := [Protocol.CLIENT_REPORT]
 
 
 var url := ""
@@ -60,6 +65,7 @@ func request(method: String, params: Dictionary = {}, timeout_s: float = 20.0) -
 	_next_id += 1
 	var p := Pending.new()
 	p.deadline_ms = Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	p.quiet = method in QUIET
 	_pending[id] = p
 	var err := _ws.send_text(Protocol.encode(Protocol.req(id, method, params)))
 	if err != OK:
@@ -67,6 +73,14 @@ func request(method: String, params: Dictionary = {}, timeout_s: float = 20.0) -
 		return {"ok": false, "e": {"code": "send_failed", "msg": str(err)}}
 	var res: Dictionary = await p.done
 	return res
+
+
+## Waiting for the server to answer something (the loading bar shows).
+func busy() -> bool:
+	for p: Pending in _pending.values():
+		if not p.quiet:
+			return true
+	return false
 
 
 func _process(_delta: float) -> void:
@@ -98,7 +112,7 @@ func _process(_delta: float) -> void:
 
 
 func _handle(text: String) -> void:
-	var msg: Variant = Protocol.decode(text)
+	var msg: Variant = Protocol.decode(text, true)  # from our own server, and can be big
 	if not (msg is Dictionary):
 		return
 	match msg.get("t"):

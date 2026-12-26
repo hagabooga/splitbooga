@@ -161,6 +161,7 @@ func _load() -> void:
 		return
 	_rig.smooth_textures()
 	_vp.add_child(_rig.root)
+	_rig.build_eyelids()  # over the next frames
 	# Light, for avatars whose materials aren't unlit.
 	var env := WorldEnvironment.new()
 	env.environment = Environment.new()

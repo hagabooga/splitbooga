@@ -11,12 +11,16 @@ extends RefCounted
 ## Restoring needs the password: without it a backup is useless (that is the
 ## point when it sits in a cloud folder), so keep it somewhere safe.
 
-const EXTENSION := "sbk"   # splitbooga backup
+const PREFIX := "boogawise-"
+const EXTENSION := "bwb"   # boogawise backup
+# Backups from before the app was renamed: still listed, restored and pruned.
+const OLD_PREFIX := "splitbooga-"
+const OLD_EXTENSION := "sbk"
 const KEEP := 14
 const CHUNK := 1024 * 1024
 
 
-## Writes <dest_dir>/splitbooga-<date>-<time>.sbk.
+## Writes <dest_dir>/boogawise-<date>-<time>.bwb.
 ## Returns {"ok": true, "path", "bytes", "photos"} or {"ok": false, "error"}.
 static func create(db: ServerDB, data_dir: String, dest_dir: String, password: String) -> Dictionary:
 	if password.length() < 12:
@@ -32,7 +36,7 @@ static func create(db: ServerDB, data_dir: String, dest_dir: String, password: S
 	if zip.open(tmp_zip) != OK:
 		DirAccess.remove_absolute(tmp_db)
 		return {"ok": false, "error": "cannot write " + tmp_zip}
-	_zip_add(zip, "splitbooga.db", tmp_db)
+	_zip_add(zip, ServerDB.FILE, tmp_db)
 	var photos := 0
 	var blobs := data_dir.path_join("blobs")
 	for sub in DirAccess.get_directories_at(blobs):
@@ -45,7 +49,7 @@ static func create(db: ServerDB, data_dir: String, dest_dir: String, password: S
 	DirAccess.remove_absolute(tmp_db)
 
 	var stamp := Time.get_datetime_string_from_system(false).replace(":", "").replace("T", "-")
-	var dest := dest_dir.path_join("splitbooga-%s.%s" % [stamp, EXTENSION])
+	var dest := dest_dir.path_join("%s%s.%s" % [PREFIX, stamp, EXTENSION])
 	var err := _encrypt_file(tmp_zip, dest, password)
 	DirAccess.remove_absolute(tmp_zip)
 	if err != "":
@@ -64,7 +68,7 @@ static func restore(backup_path: String, password: String, target_dir: String) -
 	DirAccess.make_dir_recursive_absolute(target_dir)
 	var src := FileAccess.open_encrypted_with_pass(backup_path, FileAccess.READ, password)
 	if src == null:
-		return {"ok": false, "error": "cannot open the backup (wrong password, or not a splitbooga backup)"}
+		return {"ok": false, "error": "cannot open the backup (wrong password, or not a Boogawise backup)"}
 	var tmp_zip := target_dir.path_join("restore_tmp.zip")
 	var out := FileAccess.open(tmp_zip, FileAccess.WRITE)
 	while src.get_position() < src.get_length():
@@ -88,15 +92,23 @@ static func restore(backup_path: String, password: String, target_dir: String) -
 	return {"ok": true, "files": files.size()}
 
 
-## Backups in a folder, newest first.
+## Backups in a folder, newest first (by the time in the name, whichever the prefix).
 static func list(dest_dir: String) -> Array:
 	var out := []
 	for f in DirAccess.get_files_at(dest_dir):
-		if f.begins_with("splitbooga-") and f.ends_with("." + EXTENSION):
+		if _stamp(f) != "":
 			out.append(f)
-	out.sort()
-	out.reverse()
+	out.sort_custom(func(a, b): return _stamp(a) > _stamp(b))
 	return out
+
+
+## "2026-12-21-041706" from a backup's file name, "" if it isn't one.
+static func _stamp(file: String) -> String:
+	if file.begins_with(PREFIX) and file.ends_with("." + EXTENSION):
+		return file.trim_prefix(PREFIX).get_basename()
+	if file.begins_with(OLD_PREFIX) and file.ends_with("." + OLD_EXTENSION):
+		return file.trim_prefix(OLD_PREFIX).get_basename()
+	return ""
 
 
 static func _zip_add(zip: ZIPPacker, name: String, path: String) -> void:

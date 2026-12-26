@@ -8,12 +8,14 @@ signal signed_out
 signal sign_in_progress(state: String)  # "starting", "browser", "failed:<reason>"
 signal data_changed(scopes: Array)
 signal profile_changed  # username picked/changed (here or on another device)
+signal invites_changed  # see `invites` and `invite_link`
 
 const POLL_INTERVAL_MS := 2000
 const LOGIN_TIMEOUT_S := 10 * 60
 ## A browser sign-in in progress survives an app restart (Android may close the
 ## app while you're in the browser; a web page may reload).
 const PENDING_LOGIN_FILE := "pending_login.json"
+const INVITE_LINK_FILE := "invite_link.txt"
 
 var profile := "default"
 var server_url := "ws://127.0.0.1:8080"
@@ -89,7 +91,7 @@ func _init(p_profile: String = "default", p_server_url: String = "") -> void:
 ##      phone against a LAN machine or a tunnel)
 ##   2. web builds: served over https -> the same site, wss://<host>/ws;
 ##      served over plain http (local testing) -> ws://<host>:8080/ws
-##   3. project setting splitbooga/server_url (its ".template" override is
+##   3. project setting boogawise/server_url (its ".template" override is
 ##      what exported builds use; the plain value is for running in the editor)
 static func resolve_server_url() -> String:
 	if OS.is_debug_build() and FileAccess.file_exists(SERVER_OVERRIDE_FILE):
@@ -105,10 +107,10 @@ static func resolve_server_url() -> String:
 		var host: Variant = JavaScriptBridge.eval("window.location.hostname", true)
 		if origin is String and origin.begins_with("http://") and host is String and host != "":
 			return "ws://%s:8080/ws" % host
-	return str(ProjectSettings.get_setting("splitbooga/server_url", "ws://127.0.0.1:8080"))
+	return str(ProjectSettings.get_setting("boogawise/server_url", "ws://127.0.0.1:8080"))
 
 
-## A page on the splitbooga website (e.g. "privacy.html"): the site this web
+## A page on the Boogawise website (e.g. "privacy.html"): the site this web
 ## app came from, or the server's site for an installed app.
 func site_url(page: String) -> String:
 	if OS.has_feature("web"):
@@ -152,12 +154,15 @@ func _ready() -> void:
 	sync.server_event.connect(_on_server_event)
 	sync.status_changed.connect(func(s: String):
 		_update_fx()
+		if s == "offline":
+			_invites_due = true  # once we're connected again
 		if s == "online" and not _push_checked and OS.has_feature("web"):
 			_push_checked = true
 			notifications_state())  # keeps the server's copy of this device current
 	if session.signed_in():
 		_open_user_data()
 	_load_pending_login()
+	_watch_invite_links()
 	if OS.has_feature("web"):
 		# Offline use depends on the browser keeping our storage: ask it not to
 		# clear it when space runs low (granted for installed / often-used apps).
@@ -218,6 +223,168 @@ func search_users(query: String) -> Dictionary:
 	if not r.ok:
 		return {"ok": false, "error": str(r.e.code)}
 	return {"ok": true, "users": r.r.users}
+
+
+# ================================================================ invites by email
+
+## Invites waiting for you: [{"member_id", "group", "by", "name"}]. Those sent
+## to your Google address, and the one whose link you opened.
+var invites: Array = []
+## About the invite link that was opened: {"group", "by", "name"} (shown before
+## signing in), {"problem": "gone" | "already_in_group"}, or {} (none).
+var invite_link := {}
+var _invite_token := ""      # from the link; kept until it's answered (it survives signing in)
+var _link_member := ""      # the invite that link is for, once the server said so
+var _invites_due := true
+var _asking_invites := false
+var _hash_cb = null          # the JS callback (must stay referenced)
+
+
+## Whether this server can email invites (asked again on every connection).
+func can_invite_by_email() -> bool:
+	return bool(sync.server_info.get("email_invites", false))
+
+
+## Invites someone to a group by email: a new person called `person_name`, or
+## `member_id`, who hasn't joined yet. Needs a connection. Returns
+## {"ok": true, "sent": bool, "member_id", "problem"} or {"ok": false, "error"}.
+func invite_by_email(scope: String, email: String, person_name: String, member_id: String = "") -> Dictionary:
+	if not sync.is_authed():
+		return {"ok": false, "error": "offline"}
+	if ledger.group(scope).get("pending", false):
+		return {"ok": false, "error": "not_synced"}
+	var p := {"scope": scope, "email": email}
+	if member_id != "":
+		p["member_id"] = member_id
+	else:
+		p["name"] = person_name
+	var r := await sync.rpc.request(Protocol.INVITE, p, 45.0)
+	if not r.ok:
+		return {"ok": false, "error": str(r.e.code)}
+	sync.sync_now()
+	return {"ok": true, "sent": bool(r.r.sent), "member_id": str(r.r.member_id), "problem": str(r.r.get("problem", ""))}
+
+
+## Everyone in a list was tried: who got an email, and who didn't (with "error").
+signal invites_done(scope: String, sent: Array, left: Array)
+
+
+## Invites several people, once the group has reached the server (it may have
+## just been made). `people`: [{"name", "email", "member_id" ("" = not in the
+## group yet)}]. Goes on when the screen that asked is closed; ends with invites_done.
+func invite_all(scope: String, people: Array) -> void:
+	var sent := []
+	var left := []
+	var deadline := Time.get_ticks_msec() + 15_000
+	while ledger and sync.is_authed() and ledger.group(scope).get("pending", false) and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	for person in people:
+		if ledger == null:
+			return  # signed out
+		var r: Dictionary = await invite_by_email(scope, person.email, person.name, person.member_id)
+		if r.ok and r.sent:
+			sent.append(person)
+			continue
+		var again: Dictionary = person.duplicate()
+		again["member_id"] = r.get("member_id", person.member_id)  # (in the group already, only the email failed)
+		again["error"] = str(r.problem if r.ok else r.error)
+		left.append(again)
+	invites_done.emit(scope, sent, left)
+
+
+## Yes to an invite: you're in the group, with whatever was already split with
+## you. Returns {"ok": true, "scope"} or {"ok": false, "error"}.
+func accept_invite(invite: Dictionary) -> Dictionary:
+	return await _answer_invite(Protocol.INVITE_ACCEPT, invite)
+
+
+func decline_invite(invite: Dictionary) -> Dictionary:
+	return await _answer_invite(Protocol.INVITE_DECLINE, invite)
+
+
+func _answer_invite(method: String, invite: Dictionary) -> Dictionary:
+	if not sync.is_authed():
+		return {"ok": false, "error": "offline"}
+	var r := await sync.rpc.request(method, {"member_id": invite.member_id, "token": _invite_token}, 10.0)
+	if not r.ok and not str(r.e.code) in ["invite_gone", "already_in_group"]:
+		return {"ok": false, "error": str(r.e.code)}
+	invites = invites.filter(func(i): return i.member_id != invite.member_id)
+	if invite.member_id == _link_member:
+		_set_invite_token("")  # answered: no need to hear that its link is used up
+	_invites_due = true
+	sync.sync_now()
+	invites_changed.emit()
+	return {"ok": true, "scope": str(r.r.get("scope", ""))} if r.ok else {"ok": false, "error": str(r.e.code)}
+
+
+## Forgets the link that was opened (its message was read).
+func close_invite_link() -> void:
+	_set_invite_token("")
+	invite_link = {}
+	invites_changed.emit()
+
+
+## An invite email's link opens the web app at "/#join=<token>". The part after
+## # never leaves the browser. It's kept, and taken out of the address bar.
+func _watch_invite_links() -> void:
+	_invite_token = _read_note(INVITE_LINK_FILE)
+	if not OS.has_feature("web"):
+		return
+	_take_invite_link(str(JavaScriptBridge.eval("window.location.hash", true)))
+	_hash_cb = JavaScriptBridge.create_callback(func(_args: Array):
+		_take_invite_link(str(JavaScriptBridge.eval("window.location.hash", true))))
+	JavaScriptBridge.get_interface("window").addEventListener("hashchange", _hash_cb)
+
+
+func _take_invite_link(fragment: String) -> void:
+	var m := RegEx.create_from_string("^#join=([A-Za-z0-9_-]{20,100})$").search(fragment)
+	if m == null:
+		return
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("history.replaceState(history.state, '', window.location.pathname);", true)
+	trace("invite link opened")
+	_set_invite_token(m.get_string(1))
+	invite_link = {}
+	_invites_due = true
+
+
+func _set_invite_token(token: String) -> void:
+	_invite_token = token
+	_link_member = ""
+	_write_note(INVITE_LINK_FILE, token)
+
+
+## Asks the server what's waiting, when something may have changed.
+func _refresh_invites() -> void:
+	if not _invites_due or _asking_invites:
+		return
+	var signed := sync.is_authed()
+	if not signed and (sync.state != SyncEngine.State.ANON or _invite_token == ""):
+		return
+	_invites_due = false
+	_asking_invites = true
+	var token := _invite_token
+	var r := await sync.rpc.request(Protocol.INVITE_LIST if signed else Protocol.INVITE_INFO, {"token": token}, 10.0)
+	_asking_invites = false
+	if token != _invite_token or signed != sync.is_authed():
+		_invites_due = true  # it changed meanwhile: ask again
+		return
+	if signed and r.ok:
+		invites = r.r.invites
+		var state := str(r.r.get("token", ""))
+		invite_link = {"problem": state} if state in ["gone", "already_in_group"] else {}
+		if state == "ok":
+			_link_member = str(invites[0].member_id)  # (the link's own comes first)
+		elif token != "":
+			_set_invite_token("")  # of no more use
+	elif not signed:
+		if r.ok:
+			invite_link = r.r
+		elif str(r.e.code) == "invite_gone":
+			invite_link = {"problem": "gone"}
+	else:
+		return
+	invites_changed.emit()
 
 
 # ================================================================ notifications (web)
@@ -344,7 +511,7 @@ func sign_in_with_google() -> Dictionary:
 	if not r.ok:
 		sign_in_progress.emit("failed:" + str(r.e.code))
 		return {"ok": false, "error": str(r.e.code)}
-	_set_login({"login_id": r.r.login_id, "poll_token": r.r.poll_token,
+	_set_login({"login_id": r.r.login_id, "poll_token": r.r.poll_token, "code": str(r.r.get("code", "")),
 		"started_unix": int(Time.get_unix_time_from_system()), "next_poll_ms": Time.get_ticks_msec() + POLL_INTERVAL_MS})
 	open_url.call(r.r.url)
 	sign_in_progress.emit("browser")
@@ -357,7 +524,7 @@ func cancel_sign_in() -> void:
 
 func _set_login(d: Dictionary) -> void:
 	_login = d
-	_write_pending_login("" if d.is_empty() else JSON.stringify({"login_id": d.login_id, "poll_token": d.poll_token, "started_unix": d.started_unix}))
+	_write_pending_login("" if d.is_empty() else JSON.stringify({"login_id": d.login_id, "poll_token": d.poll_token, "code": d.get("code", ""), "started_unix": d.started_unix}))
 
 
 func _load_pending_login() -> void:
@@ -376,7 +543,7 @@ func _parse_pending(text: String) -> Dictionary:
 	var d: Variant = Protocol.decode(text)
 	if d is Dictionary and d.get("login_id") is String and d.get("poll_token") is String \
 			and int(Time.get_unix_time_from_system()) - int(d.get("started_unix", 0)) < LOGIN_TIMEOUT_S:
-		return {"login_id": d.login_id, "poll_token": d.poll_token, "started_unix": int(d.started_unix), "next_poll_ms": 0}
+		return {"login_id": d.login_id, "poll_token": d.poll_token, "code": str(d.get("code", "")), "started_unix": int(d.started_unix), "next_poll_ms": 0}
 	return {}
 
 
@@ -384,7 +551,7 @@ var _next_shared_check_ms := 0
 
 
 ## Several copies of the app can share one storage (web: browser tabs; the
-## "Back to splitbooga" link opens a new one). A sign-in started in any of
+## "Back to Boogawise" link opens a new one). A sign-in started in any of
 ## them is the one to finish: a waiting copy follows the newest, and a copy
 ## sitting on the sign-in screen picks it up.
 func _follow_shared_login() -> void:
@@ -402,12 +569,16 @@ func _follow_shared_login() -> void:
 ## is written at once: user:// (IndexedDB) is saved a moment later, too late
 ## when the browser opens Google in this same tab and the page goes away.
 func _write_pending_login(text: String) -> void:
+	_write_note(PENDING_LOGIN_FILE, text)
+
+
+func _write_note(file: String, text: String) -> void:
 	if OS.has_feature("web"):
-		var key := JSON.stringify(_pending_login_key())
+		var key := JSON.stringify(_note_key(file))
 		var js: String = ("localStorage.removeItem(%s);" % key) if text == "" else ("localStorage.setItem(%s, %s);" % [key, JSON.stringify(text)])
 		JavaScriptBridge.eval("try { %s } catch (e) {}" % js, true)
 		return
-	var path := session.base_dir.path_join(PENDING_LOGIN_FILE)
+	var path := session.base_dir.path_join(file)
 	if text == "":
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
@@ -419,19 +590,83 @@ func _write_pending_login(text: String) -> void:
 
 
 func _read_pending_login() -> String:
+	return _read_note(PENDING_LOGIN_FILE)
+
+
+func _read_note(file: String) -> String:
 	if OS.has_feature("web"):
-		var v: Variant = JavaScriptBridge.eval("(function () { try { return localStorage.getItem(%s); } catch (e) { return null; } })()" % JSON.stringify(_pending_login_key()), true)
+		var v: Variant = JavaScriptBridge.eval("(function () { try { return localStorage.getItem(%s); } catch (e) { return null; } })()" % JSON.stringify(_note_key(file)), true)
 		return v if v is String else ""
-	var path := session.base_dir.path_join(PENDING_LOGIN_FILE)
+	var path := session.base_dir.path_join(file)
 	return FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else ""
 
 
-func _pending_login_key() -> String:
-	return "splitbooga." + session.base_dir + "." + PENDING_LOGIN_FILE
+func _note_key(file: String) -> String:
+	return "boogawise." + session.base_dir + "." + file
+
+
+## What to type if the browser asks for it ("" = nothing pending).
+func sign_in_code() -> String:
+	return str(_login.get("code", ""))
 
 
 func sign_in_pending() -> bool:
 	return not _login.is_empty()
+
+
+## Whether signing in with an email address and a password is offered.
+func has_passwords() -> bool:
+	return bool(sync.server_info.get("passwords", false))
+
+
+func sign_in_with_password(email: String, password: String) -> Dictionary:
+	var r := await _password_call(Protocol.PASSWORD_SIGN_IN, email, password, {})
+	if r.ok:
+		_complete_sign_in(r.r)
+	return r
+
+
+## Emails a code that proves the address (for set_password). {"ok", "request_id"} or {"ok", "error"}.
+func email_code(email: String) -> Dictionary:
+	if not await _wait_connected(10.0):
+		return {"ok": false, "error": "offline"}
+	var r := await sync.rpc.request(Protocol.PASSWORD_CODE, {"email": email}, 60.0)
+	return {"ok": true, "request_id": str(r.r.request_id)} if r.ok else {"ok": false, "error": str(r.e.code)}
+
+
+## With the emailed code: makes an account with this password, or gives the
+## account of that address a new one, and signs in. "existed": there was one.
+func set_password(email: String, request_id: String, code: String, password: String) -> Dictionary:
+	var r := await _password_call(Protocol.PASSWORD_SET, email, password, {"request_id": request_id, "code": code})
+	if r.ok:
+		r["existed"] = bool(r.r.get("existed", false))
+		_push_checked = false  # (the server forgot where to send this account's notifications)
+		_complete_sign_in(r.r)
+	return r
+
+
+## Sends proof of a password, never the password (see PasswordAuth).
+func _password_call(method: String, email: String, password: String, extra: Dictionary) -> Dictionary:
+	var r := {}
+	for attempt in 2:
+		if not await _wait_connected(10.0):
+			return {"ok": false, "error": "offline"}
+		var b := await sync.rpc.request(Protocol.PASSWORD_BEGIN, {"email": email})
+		if not b.ok:
+			return {"ok": false, "error": str(b.e.code)}
+		var key := await PasswordKey.derive(password, Marshalls.base64_to_raw(str(b.r.salt)), int(b.r.iterations), self)
+		var lock := CryptoKey.new()
+		if key.is_empty() or lock.load_from_string(str(b.r.public_key), true) != OK:
+			return {"ok": false, "error": "try_again"}
+		var sealed := Crypto.new().encrypt(lock, key + Marshalls.base64_to_raw(str(b.r.challenge)))
+		var p := {"email": email, "device_id": session.device_id, "key_id": str(b.r.key_id), "sealed": Marshalls.raw_to_base64(sealed)}
+		p.merge(extra)
+		r = await sync.rpc.request(method, p)
+		if r.ok:
+			return {"ok": true, "r": r.r}
+		if str(r.e.code) != "try_again":  # (the connection was replaced meanwhile, say)
+			break
+	return {"ok": false, "error": str(r.e.code)}
 
 
 ## Development sign-in (server must run with --dev-auth).
@@ -520,6 +755,7 @@ func pending_count() -> int:
 func _process(_delta: float) -> void:
 	_web_heartbeat()
 	_send_reports()
+	_refresh_invites()
 	if _polling:
 		return
 	_follow_shared_login()
@@ -540,7 +776,34 @@ func _notification(what: int) -> void:
 			_login.next_poll_ms = 0
 		if sync:
 			sync.sync_now()
+		_invites_due = true
 		_check_web_update()
+
+
+var _repair_cb = null  # the JS callback (must stay referenced)
+
+
+## Web app: downloads all of the app's files again and opens it anew (see
+## __sbRepair in run.ps1). Your data stays. `failed` is called if it
+## couldn't: nothing was changed then.
+func repair(failed: Callable) -> void:
+	var helper: Variant = JavaScriptBridge.get_interface("__sbRepair") if can_repair() else null
+	if helper == null:
+		failed.call()
+		return
+	_repair_cb = JavaScriptBridge.create_callback(func(_args: Array): failed.call())
+	JavaScriptBridge.get_interface("window").__sbRepair(_repair_cb)
+
+
+static func can_repair() -> bool:
+	return OS.has_feature("web")
+
+
+## Whether the app has just been started again by a repair (true once).
+static func was_repaired() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	return str(JavaScriptBridge.eval("(function () { try { var r = sessionStorage.getItem('sbRepaired'); sessionStorage.removeItem('sbRepaired'); return r || ''; } catch (e) { return ''; } })()", true)) == "1"
 
 
 var _next_web_update_check_ms := 0
@@ -598,6 +861,7 @@ func _complete_sign_in(r: Dictionary) -> void:
 	trace("sign-in: local data open")
 	if hlc and r.has("server_time"):
 		hlc.offset_ms = int(r.server_time) - HLC.wall_ms()
+	_invites_due = true
 	sync.begin_authed()
 	signed_in.emit()
 	trace("sign-in: finished (needs username: %s)" % needs_username())
@@ -651,6 +915,8 @@ func _close_user_data() -> void:
 	store = null
 	ledger = null
 	hlc = null
+	invites = []
+	_invites_due = true
 
 
 func _on_auth_lost() -> void:
@@ -663,6 +929,8 @@ func _on_auth_lost() -> void:
 func _on_server_event(method: String, params: Dictionary) -> void:
 	if method == Protocol.EVT_AUTH_DONE and not _login.is_empty() and params.get("login_id") == _login.login_id:
 		_login.next_poll_ms = 0
+	elif method == Protocol.EVT_INVITES:
+		_invites_due = true
 
 
 func _wait_connected(timeout_s: float) -> bool:

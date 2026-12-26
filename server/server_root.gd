@@ -14,24 +14,39 @@ var config := {
 	# Public base URL of the HTTP port as Google sees it, e.g.
 	# "https://api.example.com" behind Caddy. Default: http://localhost:<http_port>
 	"public_url": "",
+	# Addresses the site was reached at before (comma-separated https URLs),
+	# still served by Caddy: the sign-in page may link back to them too.
+	"old_public_urls": "",
 	"google_client_id": "",
 	"google_client_secret": "",
 	# DEV ONLY: allows auth.dev (sign in as any email, no Google). Never enable in production.
 	"dev_auth": false,
 	"log": true,
 	# ---- abuse limits
-	"max_connections": 5000,
+	"max_connections": 500,             # each can hold a few MB of buffers
+	"max_conns_per_user": 20,
 	"unauthed_timeout_s": 900,          # close sockets that never sign in
 	"rate_per_s": 30.0,                 # requests per connection (token bucket)
 	"rate_burst": 120.0,
 	"blob_quota_bytes": 200 * 1024 * 1024,  # receipt photos per user
 	"max_pending_uploads": 20,
+	"ops_per_hour": 6000,               # changes saved, per account
+	"searches_per_minute": 120,         # people searches, per account
+	"reports_per_10_min": 1000,         # app log lines, everyone together
 	"max_group_members": 200,
 	# Daily exchange rates from the internet (for "≈ total in one currency").
 	"fx_rates": true,
 	# Web push: the server's P-256 private key (PEM, base64-encoded; settings.env
 	# PUSH_KEY, created by "run host"). "" = notifications off.
 	"push_key": "",
+	"push_hosts": [],                    # more push services to accept (tests)
+	# Inviting people by email (Mailer): a Resend API key ("" = off) and the
+	# sender (default: invites@mail.<the public address>).
+	"resend_api_key": "",
+	"email_from": "",
+	"emails_per_day": 90,                # everyone together (Resend's free plan: 100)
+	"invites_per_day": 10,               # per account
+	"all_invites_per_day": 60,           # everyone together (leaves some for sign-in codes)
 	# ---- daily encrypted backups (off while backup_dir is "")
 	"backup_dir": "",
 	"backup_password": "",
@@ -45,6 +60,9 @@ var sync: SyncService
 var blobs: BlobStore
 var fx: FxRates
 var push: PushService
+var mailer: Mailer
+var invites: Invites
+var passwords: PasswordAuth
 var ws: WsServer
 var http: HttpServer
 
@@ -59,6 +77,9 @@ func _init(cfg: Dictionary = {}) -> void:
 
 
 func start() -> Error:
+	if config.dev_auth and str(config.public_url).begins_with("https://"):
+		_log("FATAL: --dev-auth lets anyone sign in as anyone; refusing to use it on a public address (%s)" % config.public_url)
+		return ERR_UNAUTHORIZED
 	db = ServerDB.new()
 	if not db.open(config.data_dir):
 		_log("FATAL: cannot open database in %s: %s" % [config.data_dir, db.last_error])
@@ -94,6 +115,19 @@ func start() -> Error:
 		public_url.trim_suffix("/") + "/auth/google/callback", self)
 	push = PushService.new(db, self, str(config.push_key), public_url.trim_suffix("/"))
 	push.logger = _log
+	push.extra_hosts = config.push_hosts
+	var sender := str(config.email_from).strip_edges()
+	if sender == "":
+		sender = "Boogawise <invites@mail.%s>" % public_url.get_slice("/", 2)
+	mailer = Mailer.new(db, self, str(config.resend_api_key), sender, public_url)
+	mailer.logger = _log
+	invites = Invites.new(db, sync, mailer)
+	invites.per_day = int(config.all_invites_per_day)
+	invites.emails_per_day = int(config.emails_per_day)
+	passwords = PasswordAuth.new(db, auth, mailer, self)
+	passwords.emails_per_day = int(config.emails_per_day)
+	invites.per_user_per_day = int(config.invites_per_day)
+	http.post_paths = [Mailer.STOP_PATH]  # mail apps' own "unsubscribe" button
 
 	_register_handlers()
 	_maintenance()
@@ -115,8 +149,9 @@ func start() -> Error:
 	if config.fx_rates:
 		fx.refresh_if_old.call_deferred()  # HTTPRequest needs the node in a running tree
 	_started = true
-	_log("splitbooga server: ws port %d, http port %d, data %s" % [ws.port(), http.port(), ProjectSettings.globalize_path(config.data_dir)])
+	_log("boogawise server: ws port %d, http port %d, data %s" % [ws.port(), http.port(), ProjectSettings.globalize_path(config.data_dir)])
 	_log("google sign-in: %s (redirect %s)" % ["configured" if google.configured() else "NOT configured", google.redirect_uri])
+	_log("email invites and password sign-in: %s" % ("on" if mailer.configured() else "off (no RESEND_API_KEY)" if str(config.resend_api_key) == "" else "off (needs a public https address)"))
 	if config.dev_auth:
 		_log("WARNING: --dev-auth is ON. Anyone can sign in as any email. Development only.")
 	if str(config.backup_dir) != "":
@@ -194,6 +229,14 @@ func _close_idle_unauthed() -> void:
 
 
 func _maintenance() -> void:
+	var authors := sync.backfill_authors()
+	if authors > 0:
+		_log("recorded who added %d older expense(s) and payment(s)" % authors)
+	var emails := sync.hide_member_emails()
+	if emails > 0:
+		_log("took %d email address(es) out of group member records" % emails)
+	_notify(sync.take_touched(), null)
+	_age_log()
 	db.prune()
 	blobs.prune()
 	var abandoned := sync.delete_abandoned_groups()
@@ -214,6 +257,10 @@ func _register_handlers() -> void:
 	_on(Protocol.AUTH_GOOGLE_POLL, _h_google_poll, false)
 	if config.dev_auth:
 		_on(Protocol.AUTH_DEV, _h_dev_auth, false)
+	_on(Protocol.PASSWORD_BEGIN, _h_password_begin, false)
+	_on(Protocol.PASSWORD_SIGN_IN, _h_password_sign_in, false)
+	_on(Protocol.PASSWORD_CODE, _h_password_code, false)
+	_on(Protocol.PASSWORD_SET, _h_password_set, false)
 	_on(Protocol.AUTH_REFRESH, _h_refresh, false)
 	_on(Protocol.AUTH_LOGOUT, _h_logout, true)
 	_on(Protocol.CLIENT_REPORT, _h_client_report, false)
@@ -223,6 +270,11 @@ func _register_handlers() -> void:
 	_on(Protocol.PUSH_UNSUBSCRIBE, _h_push_unsubscribe, true)
 	_on(Protocol.REMIND, _h_remind, true)
 	_on(Protocol.USERS_SEARCH, _h_search_users, true)
+	_on(Protocol.INVITE, _h_invite, true)
+	_on(Protocol.INVITE_LIST, func(c, p): return invites.list_for(c.user_id, p.get("token")), true)
+	_on(Protocol.INVITE_INFO, _h_invite_info, false)
+	_on(Protocol.INVITE_ACCEPT, _h_invite_accept, true)
+	_on(Protocol.INVITE_DECLINE, _h_invite_decline, true)
 	_on(Protocol.SYNC_PUSH, _h_push, true)
 	_on(Protocol.SYNC_PULL, _h_pull, true)
 	_on(Protocol.BLOB_BEGIN, func(c, p): return blobs.begin(c.user_id, p), true)
@@ -242,6 +294,7 @@ func _on_open(c: Conn) -> void:
 func _on_close(c: Conn) -> void:
 	_unbind(c)
 	_report_lines.erase(c.id)
+	passwords.forget_connection(c.id)
 	_log("conn %d closed" % c.id)
 
 
@@ -284,6 +337,8 @@ func _bind(c: Conn, uid: String, sid: String) -> void:
 	if not _user_conns.has(uid):
 		_user_conns[uid] = {}
 	_user_conns[uid][c.id] = c
+	if _user_conns[uid].size() > int(config.max_conns_per_user):
+		ws.close(_user_conns[uid][_user_conns[uid].keys().min()], 1008, "too many connections")  # the oldest
 
 
 func _unbind(c: Conn) -> void:
@@ -319,7 +374,7 @@ func _push_notifications(list: Array) -> void:
 		var actor: String = str(n.actor)
 		var s: Dictionary = n.summary
 		var g := db.get_entity(Schema.scope_id(scope))
-		var group_name := str(Merge.value(g, "name")) if not g.is_empty() else "splitbooga"
+		var group_name := str(Merge.value(g, "name")) if not g.is_empty() else "Boogawise"
 		var who := _name_in(scope, actor)
 		var to: Array = []
 		var body := ""
@@ -371,6 +426,26 @@ func _name_in(scope: String, user_id: String) -> String:
 	return _member_name(mid) if mid != "" else "Someone"
 
 
+var _budgets := {}  # what -> {"used", "reset_ms"}
+
+
+## Whether `n` more of `what` fit in its limit per `window_ms` (and counts them).
+func _within(what: String, n: int, limit: int, window_ms: int) -> bool:
+	var now := Time.get_ticks_msec()
+	if _budgets.size() > 5000:
+		for k in _budgets.keys():
+			if now >= _budgets[k].reset_ms:
+				_budgets.erase(k)
+	var b: Dictionary = _budgets.get(what, {})
+	if b.is_empty() or now >= b.reset_ms:
+		b = {"used": 0, "reset_ms": now + window_ms}
+		_budgets[what] = b
+	if b.used + n > limit:
+		return false
+	b.used += n
+	return true
+
+
 static func _err(code: String, msg: String = "") -> Dictionary:
 	return {"__err": code, "__msg": msg}
 
@@ -384,7 +459,7 @@ const LOG_MAX_BYTES := 5 * 1024 * 1024
 func _log(line: String) -> void:
 	if not config.log:
 		return
-	var text := "[%s] %s" % [Time.get_datetime_string_from_system(true), line]
+	var text := "[%s] %s" % [Time.get_datetime_string_from_system(true), one_line(line)]
 	print(text)
 	if _log_file == null:
 		var path: String = str(config.data_dir).path_join("server.log")
@@ -398,8 +473,40 @@ func _log(line: String) -> void:
 	_log_file.flush()
 
 
+## Text from outside can't start a new log line or control the terminal it's
+## shown in: control characters become spaces.
+static func one_line(s: String) -> String:
+	var out := s
+	for i in s.length():
+		var u := s.unicode_at(i)
+		if u < 32 or (u >= 127 and u < 160) or u == 0x2028 or u == 0x2029:
+			out[i] = " "
+	return out
+
+
+const LOG_KEEP_S := 14 * 86400
+
+
+## Logs are kept a limited time, as the privacy policy says: a file whose
+## first line is older than LOG_KEEP_S becomes server.log.1, replacing the one
+## before (so nothing is older than twice that).
+func _age_log() -> void:
+	var path: String = str(config.data_dir).path_join("server.log")
+	if not config.log or not FileAccess.file_exists(path):
+		return
+	var f := FileAccess.open(path, FileAccess.READ)
+	var first := f.get_line() if f else ""
+	f = null
+	var since := Time.get_unix_time_from_datetime_string(first.substr(1, 19)) if first.begins_with("[2") else 0
+	if since <= 0 or Time.get_unix_time_from_system() - since < LOG_KEEP_S:
+		return
+	_log_file = null
+	DirAccess.remove_absolute(path + ".1")
+	DirAccess.rename_absolute(path, path + ".1")
+
+
 static func _short(id: Variant) -> String:
-	return str(id).left(8)
+	return one_line(str(id).left(8))
 
 
 # =============================================================== RPC handlers
@@ -413,6 +520,7 @@ func _h_hello(c: Conn, p: Dictionary) -> Dictionary:
 		"google": google.configured(), "dev_auth": bool(config.dev_auth),
 		"fx": fx.current(),
 		"push_key": push.public_key(),
+		"email_invites": mailer.configured(), "passwords": passwords.configured(),
 	}
 	if p.has("access"):
 		var a := auth.verify_access(p.access)
@@ -436,7 +544,11 @@ func _session_result(c: Conn, r: Dictionary) -> Dictionary:
 func _h_google_start(c: Conn, p: Dictionary) -> Dictionary:
 	if not google.configured():
 		return _err("google_not_configured", "server has no Google OAuth client configured")
-	var r := google.start(c.device_id if c.device_id != "" else str(p.get("device_id", "")), c.id, _safe_return_url(p.get("return_url", "")))
+	var back := _safe_return_url(p.get("return_url", ""))
+	var redirect := ""
+	if back.begins_with("https://"):  # one of our sites: come back to the same one
+		redirect = "https://" + back.get_slice("/", 2) + "/auth/google/callback"
+	var r := google.start(c.device_id if c.device_id != "" else str(p.get("device_id", "")), c.id, back, redirect)
 	if r.has("error"):
 		_log("google: start refused (%s), conn %d" % [r.error, c.id])
 		return _err(r.error)
@@ -472,9 +584,52 @@ func _h_dev_auth(c: Conn, p: Dictionary) -> Dictionary:
 	var email := Schema.normalize_email(p.get("email"))
 	if email == "":
 		return _err("bad_email")
-	var r := auth.sign_in({"sub": "dev:" + email, "email": email, "name": str(p.get("name", ""))}, p.get("device_id", c.device_id))
+	var r := auth.sign_in({"sub": "dev:" + email, "email": email, "name": str(p.get("name", "")), "sure": true}, p.get("device_id", c.device_id))
 	_notify(sync.take_touched(), null)
 	return _session_result(c, r)
+
+
+# ---- email + password (see PasswordAuth)
+
+func _h_password_begin(c: Conn, p: Dictionary) -> Dictionary:
+	var r := await passwords.begin(c.id, p.get("email"))
+	return _err(r.error) if r.has("error") else r
+
+
+func _h_password_sign_in(c: Conn, p: Dictionary) -> Dictionary:
+	var r := passwords.sign_in(c.id, c.place, _device_of(c, p), p)
+	_log("password: sign-in on conn %d: %s" % [c.id, "ok, user " + _short(r.user.id) if r.ok else r.code])
+	return _session_result(c, r)
+
+
+func _h_password_code(c: Conn, p: Dictionary) -> Dictionary:
+	var r := await passwords.send_code(c.place, p.get("email"))
+	_log("password: code for conn %d: %s" % [c.id, r.get("error", "sent")])
+	return _err(r.error) if r.has("error") else r
+
+
+func _h_password_set(c: Conn, p: Dictionary) -> Dictionary:
+	var r := passwords.set_password(c.id, c.place, _device_of(c, p), p)
+	_log("password: set on conn %d: %s" % [c.id, ("ok, user " + _short(r.user.id)) if r.ok else r.code])
+	if not r.ok:
+		return _err(r.code)
+	if r.existed:
+		# Whoever else was signed in to it isn't any more.
+		for other in _user_conns.get(r.user.id, {}).values():
+			if other != c:
+				ws.close(other, 1000, "password changed")
+		_tell_password_changed(r.user.email)
+	_notify(sync.take_touched(), null)
+	return _session_result(c, r)
+
+
+func _tell_password_changed(email: String) -> void:
+	db.log_email("notice", "", mailer.address_id(email))
+	await mailer.send_password_changed(email, "changed/" + Tokens.random_token(16))
+
+
+func _device_of(c: Conn, p: Dictionary) -> String:
+	return c.device_id if c.device_id != "" else str(p.get("device_id", "")).left(64)
 
 
 func _h_refresh(c: Conn, p: Dictionary) -> Dictionary:
@@ -483,6 +638,9 @@ func _h_refresh(c: Conn, p: Dictionary) -> Dictionary:
 
 func _h_logout(c: Conn, _p: Dictionary) -> Dictionary:
 	auth.logout(c.session_id)
+	for other in _user_conns.get(c.user_id, {}).values():
+		if other != c and other.session_id == c.session_id:
+			ws.close(other, 1000, "signed out")  # the same sign-in, open twice
 	_unbind(c)
 	return {}
 
@@ -521,9 +679,13 @@ func _h_push_subscribe(c: Conn, p: Dictionary) -> Dictionary:
 	var endpoint: Variant = p.get("endpoint")
 	var p256dh: Variant = p.get("p256dh")
 	var auth_key: Variant = p.get("auth")
-	if not (endpoint is String) or not endpoint.begins_with("https://") or endpoint.length() > 1000 \
+	if not push.is_push_endpoint(endpoint) \
 			or not (p256dh is String) or p256dh.length() > 200 or not (auth_key is String) or auth_key.length() < 16 or auth_key.length() > 64:
 		return _err("bad_request")
+	var known := db.push_sub(endpoint)
+	if not known.is_empty() and str(known["user_id"]) != c.user_id \
+			and not Tokens.constant_time_equal(auth_key.to_utf8_buffer(), str(known["auth"]).to_utf8_buffer()):
+		return _err("forbidden")  # someone else's device
 	db.upsert_push_sub(endpoint, c.user_id, auth_key, p256dh)
 	_log("push: device subscribed for user %s (%s)" % [_short(c.user_id), endpoint.get_slice("/", 2)])
 	return {}
@@ -534,6 +696,64 @@ func _h_push_unsubscribe(c: Conn, p: Dictionary) -> Dictionary:
 	if not sub.is_empty() and str(sub["user_id"]) == c.user_id:
 		db.delete_push_sub(str(sub["endpoint"]))
 	return {}
+
+
+const INVITE_TRIES_PER_HOUR := 40
+
+
+## Emails someone an invite to a group (see Invites). They're in the group
+## right away as someone who hasn't joined, also when the email can't be sent
+## ("sent": false): then it can be tried again.
+func _h_invite(c: Conn, p: Dictionary) -> Dictionary:
+	if not _within("invite:" + c.user_id, 1, INVITE_TRIES_PER_HOUR, 3_600_000):
+		return _err("rate_limited")
+	var r := invites.create(c.user_id, p)
+	if r.has("error"):
+		return _err(r.error)
+	_notify(sync.take_touched(), null)
+	# (Whether there is such an account is not for the inviter to know.)
+	var known := db.user_by_email(r.invite.email)
+	if not known.is_empty():
+		for cid in _user_conns.get(str(known["id"]), {}):
+			ws.send(_user_conns[str(known["id"])][cid], Protocol.encode(Protocol.evt(Protocol.EVT_INVITES, {})))
+	var problem: String = await mailer.send_invite(r.invite, "invite/" + str(r.invite.token).sha256_text().left(32))
+	if problem != "":
+		db.unlog_email(r.log_id)
+	_log("email invite by user %s: %s" % [_short(c.user_id), "sent" if problem == "" else problem])
+	return {"member_id": r.member_id, "sent": problem == "", "problem": problem}
+
+
+func _h_invite_info(_c: Conn, p: Dictionary) -> Dictionary:
+	var r := invites.info(p.get("token"))
+	return _err("invite_gone") if r.is_empty() else r
+
+
+func _h_invite_accept(c: Conn, p: Dictionary) -> Dictionary:
+	var r := invites.accept(c.user_id, p.get("member_id"), p.get("token"))
+	if r.has("error"):
+		return _err(r.error)
+	_notify(sync.take_touched(), null)
+	push.notify([r.invited_by], str(Merge.value(db.get_entity(Schema.scope_id(r.scope)), "name")), "%s joined" % _name_in(r.scope, c.user_id), r.scope)
+	return {"scope": r.scope}
+
+
+func _h_invite_decline(c: Conn, p: Dictionary) -> Dictionary:
+	invites.decline(c.user_id, p.get("member_id"), p.get("token"))
+	return {}
+
+
+## "Don't email me again" (the link in every invite). Opening it only asks:
+## mail scanners open links too. The button, or a mail app's own unsubscribe
+## (RFC 8058), sends a POST, and that does it.
+func _email_stop(method: String, query: Dictionary) -> Dictionary:
+	var address := mailer.stop_token_address(query.get("t"))
+	if address == "":
+		return _page("That link doesn't work", "Please use the link from the email as it is.")
+	if method == "POST":
+		db.stop_email(address)
+		return _page("Done", "Nobody can invite this address any more.")
+	return _html("Don't email me again", """<h1>Don't email me again?</h1><p>After this, nobody can invite this address to a group any more. (You still get the codes you ask for yourself when you make an account or choose a new password.)</p>
+<form action="%s?t=%s" method="post"><button>Don't email me again</button></form>""" % [Mailer.STOP_PATH, str(query.t).uri_encode()], "")
 
 
 const REMIND_EVERY_S := 24 * 3600
@@ -579,12 +799,14 @@ func _h_remind(c: Conn, p: Dictionary) -> Dictionary:
 	return {"owed": ", ".join(amounts)}
 
 
-## GET /auth/push/pending?endpoint=…&auth=…: a device's service worker,
-## woken by an (empty) push, fetches the messages waiting for it. The `auth`
-## secret of its subscription proves it's that device.
-func _push_pending(query: Dictionary) -> Dictionary:
-	var sub := db.push_sub(str(query.get("endpoint", "")))
-	var given := str(query.get("auth", "")).to_utf8_buffer()
+## GET /auth/push/pending: a device's service worker, woken by an (empty)
+## push, fetches the messages waiting for it. The `auth` secret of its
+## subscription proves it's that device. Both come in headers (X-Push-Endpoint,
+## X-Push-Auth), as addresses end up in logs. (Service workers from before that
+## still use ?endpoint=…&auth=… until they update.)
+func _push_pending(query: Dictionary, headers: Dictionary) -> Dictionary:
+	var sub := db.push_sub(str(headers.get("x-push-endpoint", query.get("endpoint", ""))))
+	var given := str(headers.get("x-push-auth", query.get("auth", ""))).to_utf8_buffer()
 	var items := []
 	if not sub.is_empty() and Tokens.constant_time_equal(given, str(sub["auth"]).to_utf8_buffer()):
 		for r in db.take_pushes(str(sub["endpoint"])):
@@ -603,7 +825,7 @@ func _h_client_report(c: Conn, p: Dictionary) -> Dictionary:
 		return _err("bad_request")
 	for l in lines:
 		var n: int = _report_lines.get(c.id, 0)
-		if n >= REPORT_LINES_PER_CONN:
+		if n >= REPORT_LINES_PER_CONN or not _within("reports", 1, int(config.reports_per_10_min), 600_000):
 			break
 		_report_lines[c.id] = n + 1
 		_log("app conn %d (device %s, %s): %s" % [c.id, _short(c.device_id), str(p.get("build", "?")).left(40),
@@ -620,6 +842,8 @@ func _h_search_users(c: Conn, p: Dictionary) -> Dictionary:
 	var q := Schema.username_query(p.get("q"))
 	if q.length() < SEARCH_MIN_CHARS:
 		return {"users": []}
+	if not _within("search:" + c.user_id, 1, int(config.searches_per_minute), 60_000):
+		return _err("rate_limited")
 	return {"users": db.search_usernames(q, SEARCH_LIMIT, c.user_id)}
 
 
@@ -627,6 +851,8 @@ func _h_push(c: Conn, p: Dictionary) -> Dictionary:
 	var ops: Variant = p.get("ops")
 	if not (ops is Array) or ops.size() > Protocol.PUSH_BATCH:
 		return _err("bad_request", "ops must be an array of at most %d" % Protocol.PUSH_BATCH)
+	if not _within("ops:" + c.user_id, ops.size(), int(config.ops_per_hour), 3_600_000):
+		return _err("rate_limited", "too many changes in an hour; they stay on your device and are sent later")
 	var r := sync.push(c.user_id, ops)
 	if r.has("error"):
 		return _err(r.error)
@@ -650,38 +876,59 @@ func _h_pull(c: Conn, p: Dictionary) -> Dictionary:
 
 # =============================================================== HTTP
 
-func _on_http(method: String, path: String, query: Dictionary) -> Dictionary:
+func _on_http(method: String, path: String, query: Dictionary, headers: Dictionary) -> Dictionary:
 	if path == "/healthz":
 		return {"status": 200, "type": "text/plain", "body": "ok"}
 	if path == "/auth/report":
 		_page_report(query)
 		return {"status": 200, "type": "text/plain", "body": ""}
 	if path == "/auth/push/pending":
-		return _push_pending(query)
+		return _push_pending(query, headers)
+	if path == "/auth/google/confirm":
+		return _google_confirm(query, headers)
+	if path == Mailer.STOP_PATH:
+		return _email_stop(method, query)
 	if path != "/auth/google/callback":
 		return {"status": 404, "type": "text/plain", "body": "not found"}
-	if method != "GET":
-		return {"status": 405, "type": "text/plain", "body": "method not allowed"}
 	var back := google.return_url_for(str(query.get("state", "")))
 	var cb: Dictionary = await google.handle_callback(query)
 	if not cb.ok:
 		_log("google: callback %s failed: %s" % [_short(query.get("state", "")), cb.message])
 		return _page("Sign-in failed", cb.message, back)
-	var r := auth.sign_in(cb.identity, cb.attempt.device_id)
+	_log("google: callback %s ok, waiting for the browser to confirm" % _short(cb.state))
+	return _confirm_page(cb.state, cb.page_token, cb.email, back)
+
+
+## GET /auth/google/confirm: the result page proves it's in the browser of
+## whoever started the sign-in (GoogleAuth.confirm): by itself with the poll
+## token in the X-Login-Proof header, or with the code typed in its form. Only
+## now is the account signed in, and can the app collect it.
+func _google_confirm(query: Dictionary, headers: Dictionary) -> Dictionary:
+	var state := str(query.get("state", ""))
+	var back := google.return_url_for(state)
+	var ok := google.confirm(state, query.get("page"), str(headers.get("x-login-proof", "")), str(query.get("code", "")))
+	if not ok.ok:
+		_log("google: confirm %s: %s" % [_short(state), ok.error])
+		if ok.error == "wrong_code":
+			return _confirm_page(state, str(query.get("page", "")), "", back, "That's not the code. Check it in Boogawise and try again.")
+		return _page("Sign-in failed", "This sign-in link has expired. Go back to Boogawise and try again.", back)
+	var r := auth.sign_in(ok.identity, ok.attempt.device_id)
 	if not r.ok:
-		google._fail(cb.state, r.code)
-		_log("google: callback %s: account error %s" % [_short(cb.state), r.code])
+		google._fail(state, r.code)
+		_log("google: confirm %s: account error %s" % [_short(state), r.code])
+		if r.code == "use_password":
+			return _page("Sign in with your password", "There's already a Boogawise account with a password for this address. Go back and sign in with your email and password.", back)
 		return _page("Sign-in failed", "Your Google account could not be signed in (%s)." % r.code, back)
-	google.complete(cb.state, r)
-	_log("google: callback %s ok, user %s; app conn %d %s" % [_short(cb.state), _short(r.user.id), int(cb.attempt.conn_id),
-		"still open" if ws.get_conn(int(cb.attempt.conn_id)) != null else "gone"])
+	google.complete(state, r)
+	_log("google: confirm %s ok, user %s; app conn %d %s" % [_short(state), _short(r.user.id), int(ok.attempt.conn_id),
+		"still open" if ws.get_conn(int(ok.attempt.conn_id)) != null else "gone"])
 	_notify(sync.take_touched(), null)
 	# Wake the app that started this sign-in, if its socket is still open.
-	var conn: Variant = ws.get_conn(int(cb.attempt.conn_id))
+	var conn: Variant = ws.get_conn(int(ok.attempt.conn_id))
 	if conn != null:
-		ws.send(conn, Protocol.encode(Protocol.evt(Protocol.EVT_AUTH_DONE, {"login_id": cb.state})))
+		ws.send(conn, Protocol.encode(Protocol.evt(Protocol.EVT_AUTH_DONE, {"login_id": state})))
 	var msg := "Signed in as %s. " % r.user.email
-	msg += "Go back to splitbooga to continue." if back != "" else "You can close this tab and return to splitbooga."
+	msg += "Go back to Boogawise to continue." if back != "" else "You can close this tab and return to Boogawise."
 	return _page("You're signed in", msg, back, true)
 
 
@@ -706,14 +953,22 @@ func _page_report(query: Dictionary) -> void:
 ## A web app address the result page may link back to: this machine
 ## (local testing) or the public site. Anything else is dropped.
 func _safe_return_url(u: Variant) -> String:
-	if not (u is String) or u.length() > 300 or u.contains("\"") or u.contains("<"):
+	if not (u is String) or u.length() > 300:
 		return ""
-	for prefix in ["http://localhost:", "http://localhost/", "http://127.0.0.1:"]:
-		if u.begins_with(prefix):
+	# Scheme, name, port and a plain path. Nothing else: "http://localhost:x@evil.example"
+	# starts like this machine but goes to evil.example.
+	var m := RegEx.create_from_string("^(https?)://([a-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$").search(u)
+	if m == null or m.get_end() != u.length():
+		return ""
+	if m.get_string(1) == "http":
+		var local := not google.redirect_uri.begins_with("https://")  # (a public site never links to this machine)
+		return u if local and m.get_string(2) in ["localhost", "127.0.0.1"] else ""
+	var sites := Array(str(config.old_public_urls).split(",", false))
+	sites.append(google.redirect_uri.get_slice("/auth/", 0))  # e.g. https://boogawise.example.com
+	for site: String in sites:
+		site = site.strip_edges().trim_suffix("/")
+		if site.begins_with("https://") and site.length() > 8 and (u == site or u.begins_with(site + "/")):
 			return u
-	var site := google.redirect_uri.get_slice("/auth/", 0)  # e.g. https://splitbooga.example.com
-	if site.begins_with("https://") and (u == site or u.begins_with(site + "/")):
-		return u
 	return ""
 
 
@@ -721,13 +976,65 @@ func _safe_return_url(u: Variant) -> String:
 ## so the person lands back in the app (browsers ignore this otherwise, and
 ## the link stays for that case).
 func _page(title: String, message: String, back_url: String = "", close_tab: bool = false) -> Dictionary:
-	var link := ""
-	if back_url != "":
-		link = "<p><a href=\"%s\" style=\"display:inline-block;margin-top:1rem;padding:.8rem 1.6rem;background:#c4456a;color:#fff;border-radius:12px;text-decoration:none\">Back to splitbooga</a></p>" % back_url.xml_escape()
-	if close_tab:
-		link += "<script>setTimeout(function () { window.close(); }, 800);</script>"
-	var body := """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>%s</title><style>body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;background:#fff8f8;color:#2a2433}
-main{max-width:28rem;padding:2rem;text-align:center}h1{font-size:1.4rem}</style></head>
-<body><main><h1>%s</h1><p>%s</p>%s</main></body></html>""" % [title.xml_escape(), title.xml_escape(), message.xml_escape(), link]
-	return {"status": 200, "type": "text/html", "body": body}
+	return _html(title, "<h1>%s</h1><p>%s</p>%s" % [title.xml_escape(), message.xml_escape(), _back_link(back_url)],
+		"setTimeout(function () { window.close(); }, 800);" if close_tab else "")
+
+
+## After Google: confirms by itself when this browser started the sign-in
+## (the web app left its poll token in this site's storage), else asks for the
+## code the app shows.
+func _confirm_page(state: String, page_token: String, email: String, back_url: String, problem: String = "") -> Dictionary:
+	var who := "<p>You picked <b>%s</b>.</p>" % email.xml_escape() if email != "" else ""
+	var main := """<div id="ask"><h1>Enter the code from Boogawise</h1>%s<p class="bad">%s</p>
+<p>The app you're signing in to shows a 4-digit code.</p>
+<form action="/auth/google/confirm" method="get" autocomplete="off"><input type="hidden" name="state" value="%s"><input type="hidden" name="page" value="%s">
+<input name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="6" required aria-label="Code"><button>Continue</button></form>
+<p class="bad"><b>Didn't start this yourself?</b> Close this page. Never type in a code someone sent you: they would get into your account.</p></div>
+<div id="done" hidden><h1>You're signed in</h1><p>Go back to Boogawise to continue.</p>%s</div>""" % [
+		who, problem.xml_escape(), state.xml_escape(true), page_token.xml_escape(true), _back_link(back_url)]
+	var script := """(function () {
+	var state = %s, page = %s, proof = '';
+	try {
+		for (var i = 0; i < localStorage.length; i++) {
+			var v = localStorage.getItem(localStorage.key(i));
+			if (!v || v.indexOf(state) < 0) { continue; }
+			var d = JSON.parse(v);
+			if (d && d.login_id === state && typeof d.poll_token === 'string') { proof = d.poll_token; }
+		}
+	} catch (e) {}
+	if (!proof) { return; }
+	var ask = document.getElementById('ask');
+	ask.hidden = true;
+	fetch('/auth/google/confirm?state=' + encodeURIComponent(state) + '&page=' + encodeURIComponent(page), { headers: { 'X-Login-Proof': proof }, cache: 'no-store' })
+		.then(function (r) { return r.text(); })
+		.then(function (t) {
+			if (t.indexOf('data-signed' + '-in') < 0) { ask.hidden = false; return; }
+			document.getElementById('done').hidden = false;
+			setTimeout(function () { window.close(); }, 800);
+		}).catch(function () { ask.hidden = false; });
+})();""" % [_js(state), _js(page_token)]
+	return _html("Signing in", main, script)
+
+
+## A string for use inside a <script>.
+static func _js(s: String) -> String:
+	return JSON.stringify(s).replace("<", "\\u003c")
+
+
+static func _back_link(back_url: String) -> String:
+	return "<p><a href=\"%s\">Back to Boogawise</a></p>" % back_url.xml_escape(true) if back_url != "" else ""
+
+
+## A page of ours. Only its own script (by nonce) runs, and no other site can
+## show it in a frame.
+func _html(title: String, main: String, script: String) -> Dictionary:
+	var nonce := Tokens.random_token(16)
+	var body := """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%s</title><style nonce="%s">body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;background:#fff8f8;color:#2a2433}
+main{max-width:28rem;padding:2rem;text-align:center}h1{font-size:1.4rem}.bad{color:#b83a2e}
+a,button{display:inline-block;margin-top:1rem;padding:.8rem 1.6rem;background:#c4456a;color:#fff;border:0;border-radius:12px;text-decoration:none;font-size:1rem}
+input{font-size:1.6rem;width:8rem;text-align:center;padding:.5rem;margin-right:.5rem;border:1px solid #c4456a;border-radius:12px}</style></head>
+<body><main%s>%s</main>%s</body></html>""" % [title.xml_escape(), nonce, " data-signed-in" if title == "You're signed in" else "", main,
+		"<script nonce=\"%s\">%s</script>" % [nonce, script] if script != "" else ""]
+	return {"status": 200, "type": "text/html", "body": body,
+		"csp": "default-src 'none'; script-src 'nonce-%s'; style-src 'nonce-%s'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" % [nonce, nonce]}

@@ -24,12 +24,24 @@ func build() -> void:
 	_save.pressed.connect(_save_profile)
 	body.add_child(_save)
 	body.add_child(error_slot())
-	body.add_child(UiKit.line("Signed in with Google as " + str(app.session.user.get("email", "")), 14))
+	var me: Dictionary = app.session.user
+	var ways := PackedStringArray()
+	if me.get("google", true):
+		ways.append("Google")
+	if me.get("password", false):
+		ways.append("a password")
+	body.add_child(UiKit.label("Signed in as %s. This account uses %s." % [me.get("email", ""), " and ".join(ways)], 14))
+	if app.has_passwords():
+		var password := UiKit.button("Change password" if me.get("password", false) else "Add a password")
+		password.name = "Password"
+		password.pressed.connect(func(): nav.push(PasswordScreen.make(PasswordScreen.CHANGE, str(me.get("email", "")))))
+		body.add_child(password)
 
 	body.add_child(UiKit.section("Appearance"))
-	var choices := ["dark", "light", "system"]
-	var look := UiKit.option(["Dark", "Light", "Same as this device"], maxi(0, choices.find(nav.theme_choice())))
-	look.item_selected.connect(func(i: int): nav.set_theme_choice.call_deferred(choices[i]))
+	var look := UiKit.card_button(68)
+	look.name = "Theme"
+	UiKit.card_row(look, "Theme", "Same as this device, dark, light, or your own", Themes.title_of(nav.theme_choice()), UiKit.ACCENT)
+	look.pressed.connect(func(): nav.push(ThemesScreen.new()))
 	body.add_child(look)
 	var buddy := CheckButton.new()
 	buddy.text = "Show the mascot"
@@ -60,7 +72,13 @@ func build() -> void:
 	var now := UiKit.button("Sync now")
 	now.pressed.connect(func(): app.sync.sync_now())
 	body.add_child(now)
-	body.add_child(UiKit.label("Everything keeps working without a connection. Changes sync by themselves when you're back online.", 14, UiKit.MUTED))
+	body.add_child(UiKit.label("No connection? Keep going: your changes are saved on this device and sync by themselves once you're back online.", 14, UiKit.MUTED))
+
+	if ClientApp.can_repair():
+		body.add_child(UiKit.section("Problems"))
+		var again := UiKit.button("Reinstall or repair the app")
+		again.pressed.connect(func(): nav.push(ReinstallScreen.new()))
+		body.add_child(again)
 
 	body.add_child(UiKit.spacer(12))
 	var out := UiKit.link_button("Sign out", UiKit.DANGER)
@@ -69,20 +87,23 @@ func build() -> void:
 
 	body.add_child(UiKit.spacer(12))
 	body.add_child(UiKit.section("Delete account"))
-	body.add_child(UiKit.label("Removes your account and personal details (email, name, username) from splitbooga. Groups keep the expenses you were part of, shown as \"Deleted user\", so everyone else's balances still add up.", 14, UiKit.MUTED))
+	body.add_child(UiKit.label("Removes your account and personal details (email, name, username) from Boogawise. Groups keep the expenses you were part of, shown as \"Deleted user\", so everyone else's balances still add up.", 14, UiKit.MUTED))
 	var del := UiKit.danger_button("Delete my account")
 	del.pressed.connect(_delete_step_1)
 	body.add_child(del)
 	var privacy := UiKit.link_button("Privacy policy", UiKit.MUTED)
 	privacy.pressed.connect(func(): ClientApp.open_external(app.site_url("privacy.html")))
 	body.add_child(privacy)
+	var terms := UiKit.link_button("Terms of use", UiKit.MUTED)
+	terms.pressed.connect(func(): ClientApp.open_external(app.site_url("terms.html")))
+	body.add_child(terms)
 	refresh()
 
 
 ## Deleting asks twice: what it means, then type your username.
 func _delete_step_1() -> void:
 	var owed := ledger().my_totals()
-	var msg := "Delete your splitbooga account?\n\nYou'll be removed from all your groups, and your email, name and username are deleted. This can't be undone."
+	var msg := "Delete your Boogawise account?\n\nYou'll be removed from all your groups, and your email, name and username are deleted. This can't be undone."
 	if not owed.is_empty():
 		msg += "\n\nYou're not settled up: " + UiKit.position_text(owed) + ". Those balances stay open in your groups."
 	if app.pending_count() > 0:
@@ -126,7 +147,7 @@ func _show_notifications(state: String) -> void:
 		"denied":
 			text = "Notifications are blocked for this site. Allow them in your browser's site settings, then come back here."
 		"needs_install":
-			text = "On iPhone and iPad: tap Share, then \"Add to Home Screen\". Open splitbooga from your Home Screen and turn notifications on there."
+			text = "On iPhone and iPad: tap Share, then \"Add to Home Screen\". Open Boogawise from your Home Screen and turn notifications on there."
 		"unsupported":
 			text = "This browser can't show notifications." if OS.has_feature("web") else "Notifications work in the web app for now."
 		"not_configured":

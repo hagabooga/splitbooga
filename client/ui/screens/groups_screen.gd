@@ -4,6 +4,7 @@ extends Screen
 ## groups with (tabs).
 
 var _list: VBoxContainer
+var _invites: VBoxContainer   # "ann invited you to ..." cards
 var _totals: Label
 var _approx: Label
 var _create: Button
@@ -13,12 +14,16 @@ var _mode := "groups"
 
 
 func build() -> void:
-	title = "Groups"
+	title = "Boogawise"  # the main screen: the app's name (the tabs say Groups / People)
 	var head := HBoxContainer.new()
 	var who := UiKit.line("@" + app.username(), 15, UiKit.MUTED)
 	who.size_flags_horizontal = SIZE_EXPAND_FILL
 	head.add_child(who)
 	body.add_child(head)
+
+	_invites = VBoxContainer.new()
+	_invites.add_theme_constant_override("separation", 10)
+	body.add_child(_invites)
 
 	var card := UiKit.panel(16)
 	var card_col := VBoxContainer.new()
@@ -65,7 +70,53 @@ func refresh() -> void:
 	_totals.add_theme_color_override("font_color", UiKit.position_color(totals) if not totals.is_empty() else UiKit.TEXT)
 	_approx.text = UiKit.approx_text(ledger().approx_total(totals))
 	_approx.visible = _approx.text != ""
+	rebuild(_invites, _fill_invites)
+	_invites.visible = _invites.get_child_count() > 0
 	rebuild(_list, _fill_people if _mode == "people" else _fill)
+
+
+## Invites to answer, and what became of a link that no longer works.
+func _fill_invites(box: Container) -> void:
+	for inv: Dictionary in app.invites:
+		var p := UiKit.panel(16)
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", 10)
+		p.add_child(col)
+		col.add_child(UiKit.label("%s invited you to \"%s\"" % [inv.by, inv.group], 18))
+		var join := UiKit.button("Join", true)
+		var no := UiKit.button("No thanks")
+		join.pressed.connect(func():
+			join.disabled = true
+			_answer(inv, true))
+		no.pressed.connect(func():
+			confirm("No thanks", "Say no to \"%s\"? To join later, you'd need a new invite." % inv.group, "Say no", func(): _answer(inv, false)))
+		col.add_child(UiKit.hrow([UiKit.expand(join), UiKit.expand(no)]))
+		box.add_child(p)
+	var problem := str(app.invite_link.get("problem", ""))
+	if problem != "":
+		var p := UiKit.panel(16)
+		var col := VBoxContainer.new()
+		p.add_child(col)
+		col.add_child(UiKit.label(friendly("invite_gone") if problem == "gone" else "You're already in the group that invite is for.", 16))
+		var ok := UiKit.link_button("OK")
+		ok.pressed.connect(func(): app.close_invite_link())
+		col.add_child(ok)
+		box.add_child(p)
+
+
+func _answer(inv: Dictionary, yes: bool) -> void:
+	var r: Dictionary
+	if yes:
+		r = await app.accept_invite(inv)
+	else:
+		r = await app.decline_invite(inv)
+	if not is_instance_valid(self) or not is_inside_tree():
+		return
+	refresh()
+	if not r.ok:
+		nav.toast(friendly(r.error), 5.0, "pout")
+	elif yes:
+		nav.toast("You're in \"%s\"." % inv.group, 5.0, "cheer")
 
 
 func _fill(list: Container) -> void:

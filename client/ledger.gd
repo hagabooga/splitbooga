@@ -149,10 +149,12 @@ func add_expense(scope: String, e: Dictionary) -> Dictionary:
 	var fin := SplitCalc.build_fin(amount, currency, payers, split)
 	if fin.is_empty():
 		return _fail(_fin_error(amount, currency, payers, split))
+	if mine == "":
+		return _fail("not_a_member")
 	var set := {
 		"fin": fin, "description": str(e.get("description", "")).strip_edges(),
 		"date": e.get("date", Schema.today()), "category": e.get("category", ""),
-		"notes": e.get("notes", ""), "receipt": e.get("receipt", null), "deleted": false,
+		"notes": e.get("notes", ""), "receipt": e.get("receipt", null), "author": mine, "deleted": false,
 	}
 	var err := _check_members(scope, Schema.member_refs("expense", "fin", fin))
 	if err != "":
@@ -165,7 +167,7 @@ func add_expense(scope: String, e: Dictionary) -> Dictionary:
 			return _fail("bad_every")
 		var rule_id := Uuid7.generate()
 		var rule := {"fin": fin, "description": set.description, "category": set.category, "notes": set.notes,
-			"every": every, "start": set.date, "author": my_member_id(scope), "deleted": false}
+			"every": every, "start": set.date, "author": mine, "deleted": false}
 		var first := Recurrence.occurrence_id(rule_id, set.date)
 		set["recurring"] = rule_id
 		var rr := _result(_queue_all([_op(scope, "recurring", rule_id, rule), _op(scope, "expense", first, set)]))
@@ -194,6 +196,8 @@ func update_recurring(id: String, changes: Dictionary) -> Dictionary:
 	var row := store.get_row(id)
 	if row.is_empty() or row.type != "recurring":
 		return _fail("unknown_recurring")
+	if not can_change(row):
+		return _fail("not_author")
 	var set := {}
 	for k in ["description", "category", "notes", "fin"]:
 		if changes.has(k):
@@ -220,6 +224,8 @@ func update_expense(id: String, changes: Dictionary) -> Dictionary:
 	var row := store.get_row(id)
 	if row.is_empty() or row.type != "expense":
 		return _fail("unknown_expense")
+	if not can_change(row):
+		return _fail("not_author")
 	var set := {}
 	for k in ["description", "date", "category", "notes", "receipt"]:
 		if changes.has(k):
@@ -264,9 +270,12 @@ func add_settlement(scope: String, from_member: String, to_member: String, amoun
 	var err := _check_members(scope, [from_member, to_member])
 	if err != "":
 		return _fail(err)
+	var mine := my_member_id(scope)
+	if mine == "":
+		return _fail("not_a_member")
 	var id := Uuid7.generate()
 	var r := _result(_queue_all([_op(scope, "settlement", id,
-		{"fin": fin, "date": date if date != "" else Schema.today(), "notes": notes, "deleted": false})]))
+		{"fin": fin, "date": date if date != "" else Schema.today(), "notes": notes, "author": mine, "deleted": false})]))
 	r["id"] = id
 	return r
 
@@ -537,6 +546,20 @@ static func _weight(net: Dictionary) -> int:
 	return w
 
 
+## Whether you may edit, delete or restore this expense, payment or repeating
+## expense: only whoever added it may, unless they've left the group (the
+## server checks the same, Schema.may_change).
+func can_change(row: Dictionary) -> bool:
+	var author: Variant = Merge.value(row, "author")
+	return Schema.may_change(row, my_member_id(row.scope), store.get_row(author) if author is String else {})
+
+
+## The member who added an expense, payment or repeating expense ("" if not known).
+func author_of(row: Dictionary) -> String:
+	var author: Variant = Merge.value(row, "author")
+	return author if author is String else ""
+
+
 ## "You" for yourself, otherwise the member's name.
 func who(scope: String, member_id: String) -> String:
 	if member_id == my_member_id(scope):
@@ -670,6 +693,10 @@ static func _csv_row(cells: Array) -> String:
 	var out := []
 	for c in cells:
 		var s := str(c) if c != null else ""
+		# Text someone typed that a spreadsheet would run as a formula: the
+		# apostrophe makes it plain text. (Negative amounts stay numbers.)
+		if s != "" and "=+-@\t\r".contains(s[0]) and not s.is_valid_float():
+			s = "'" + s
 		if s.contains(",") or s.contains("\"") or s.contains("\n") or s.contains("\r"):
 			s = "\"" + s.replace("\"", "\"\"") + "\""
 		out.append(s)
@@ -751,6 +778,8 @@ func _set_flag(id: String, type: String, flag: String, value: bool) -> Dictionar
 	var row := store.get_row(id)
 	if row.is_empty() or row.type != type:
 		return _fail("unknown_" + type)
+	if Schema.AUTHORED.has(type) and not can_change(row):
+		return _fail("not_author")
 	return _result(_queue_all([_op(row.scope, type, id, {flag: value})]))
 
 

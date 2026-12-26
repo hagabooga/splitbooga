@@ -136,4 +136,51 @@ const MIGRATIONS := [
 	);
 	CREATE INDEX push_queue_user ON push_queue(user_id, id);
 	""",
+
+	# 5: inviting people to a group by email (see Invites): the open invites,
+	# what was sent when (for the limits) and who said "don't email me again".
+	# `address` is a keyed hash (Mailer.address_id), not the address.
+	"""
+	CREATE TABLE invites (
+		member_id TEXT PRIMARY KEY,
+		scope TEXT NOT NULL,
+		token_hash TEXT NOT NULL UNIQUE,
+		email TEXT NOT NULL,
+		invited_by TEXT NOT NULL,
+		expires_at INTEGER NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE INDEX invites_email ON invites(email);
+	CREATE INDEX invites_scope ON invites(scope);
+	CREATE TABLE email_log (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		kind TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		address TEXT NOT NULL,
+		scope TEXT NOT NULL,
+		sent_at INTEGER NOT NULL
+	);
+	CREATE INDEX email_log_sent ON email_log(sent_at);
+	CREATE TABLE email_stops (address TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+	""",
+
+	# 6: signing in with a password (see PasswordAuth): a salted hash of a key
+	# the app makes from it, and which devices the account was used on before
+	# (so somebody guessing doesn't lock the owner out). An account without
+	# Google has "password:<its id>" as google_sub.
+	"""
+	CREATE TABLE passwords (
+		user_id TEXT PRIMARY KEY,
+		email TEXT NOT NULL UNIQUE,
+		salt TEXT NOT NULL,
+		hash TEXT NOT NULL,
+		changed_at INTEGER NOT NULL
+	);
+	CREATE TABLE known_devices (
+		user_id TEXT NOT NULL,
+		device_id TEXT NOT NULL,
+		seen_at INTEGER NOT NULL,
+		PRIMARY KEY (user_id, device_id)
+	);
+	""",
 ]

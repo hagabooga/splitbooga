@@ -1,7 +1,30 @@
-# Used by "run host" on Windows. The script sets SPLITBOOGA_DOMAIN and
-# SPLITBOOGA_WEB_ROOT; Caddy gets an HTTPS certificate for the domain itself.
-{$SPLITBOOGA_DOMAIN} {
+# Used by "run host" on Windows. The script sets:
+#   BOOGAWISE_DOMAIN     DOMAIN
+#   BOOGAWISE_OLD_SITES  OLD_DOMAINS, comma-separated (left out: none)
+#   BOOGAWISE_ONLY_FROM  who may reach DOMAIN: everyone, or only Cloudflare
+#                        while the domain goes through its proxy
+#   BOOGAWISE_PROXIES    whose word we take for a visitor's own address:
+#                        Cloudflare's, while the domain goes through its proxy
+#   BOOGAWISE_WEB_ROOT   the web build
+# Caddy gets an HTTPS certificate for each name itself.
+{
+	admin off
+	servers {
+		trusted_proxies static {$BOOGAWISE_PROXIES:192.0.2.1/32}
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+(app) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+	}
 	handle /ws {
+		# The visitor's address, for the limits on wrong passwords. (Replaces
+		# whatever they put after /ws themselves.)
+		rewrite * /ws?ip={client_ip}
 		reverse_proxy 127.0.0.1:8080
 	}
 	handle /auth/* {
@@ -11,15 +34,35 @@
 		reverse_proxy 127.0.0.1:8081
 	}
 	handle {
-		root * {$SPLITBOOGA_WEB_ROOT}
+		root * {$BOOGAWISE_WEB_ROOT}
 		# The big files are compressed ahead of time (run.ps1: .br / .gz next to
 		# them): served as-is, nothing is compressed per visit. Others on the fly.
 		encode zstd gzip
-		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
-		# version of the app is never mixed with old cached files.
-		header Cache-Control "no-cache"
+		header {
+			# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
+			# version of the app is never mixed with old cached files.
+			Cache-Control "no-cache"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "same-origin"
+			# The app only loads from, and only talks to, its own address; no other
+			# site can show it in a frame. (Godot's engine needs the "unsafe" ones.)
+			Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://{http.request.hostport} blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		}
 		file_server {
 			precompressed br gzip
 		}
 	}
+}
+
+{$BOOGAWISE_DOMAIN} {
+	route {
+		@elsewhere not remote_ip {$BOOGAWISE_ONLY_FROM:0.0.0.0/0 ::/0}
+		abort @elsewhere
+		import app
+	}
+}
+
+{$BOOGAWISE_OLD_SITES:http://no-old-names.invalid} {
+	import app
 }

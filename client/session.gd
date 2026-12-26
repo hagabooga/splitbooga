@@ -7,6 +7,14 @@ extends RefCounted
 ## The account's details changed (username picked or changed, here or on another device).
 signal user_changed
 
+const APP_ID := "boogawise"
+const FILE := "signin.dat"
+# Before the app was renamed, sessions were saved in session.dat with the old
+# name in the key: read once, saved again as FILE, so nobody is signed out.
+# (A separate file, so a file is never tried with the wrong key: that logs an error.)
+const OLD_APP_ID := "splitbooga"
+const OLD_FILE := "session.dat"
+
 var base_dir := ""      # user://profiles/<profile>
 var device_id := ""
 var user := {}          # {"id", "email", "display_name", "username"} ("" until chosen)
@@ -27,8 +35,10 @@ func load_or_init(p_base_dir: String) -> void:
 			f.store_string(device_id)
 			f.close()
 	var path := _session_path()
-	if FileAccess.file_exists(path):
-		var f := FileAccess.open_encrypted_with_pass(path, FileAccess.READ, _key())
+	var old_path := base_dir.path_join(OLD_FILE)
+	var from_old := not FileAccess.file_exists(path) and FileAccess.file_exists(old_path)
+	if FileAccess.file_exists(path) or from_old:
+		var f := FileAccess.open_encrypted_with_pass(old_path if from_old else path, FileAccess.READ, _key(OLD_APP_ID if from_old else APP_ID))
 		if f:
 			var d: Variant = f.get_var(false)
 			f.close()
@@ -36,6 +46,9 @@ func load_or_init(p_base_dir: String) -> void:
 				user = d.get("user", {})
 				access = d.get("access", "")
 				refresh = d.get("refresh", "")
+		if from_old:
+			_save()
+			DirAccess.remove_absolute(old_path)
 
 
 func signed_in() -> bool:
@@ -100,9 +113,9 @@ func _save() -> void:
 
 
 func _session_path() -> String:
-	return base_dir.path_join("session.dat")
+	return base_dir.path_join(FILE)
 
 
-func _key() -> String:
+func _key(app_id: String = APP_ID) -> String:
 	# The web has no device id (the call only logs an error there and returns "").
-	return "splitbooga:" + ("" if OS.has_feature("web") else OS.get_unique_id()) + ":" + device_id
+	return app_id + ":" + ("" if OS.has_feature("web") else OS.get_unique_id()) + ":" + device_id

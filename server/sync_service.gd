@@ -126,9 +126,9 @@ func _policy(uid: String, op: Dictionary, existing: Dictionary, creating_scope: 
 		"member":
 			# A new member names an existing account; that link never changes.
 			var person: Variant
+			if op.set.has("email"):
+				return "email_not_supported"  # (the group would see it: see Invites)
 			if existing.is_empty():
-				if op.set.has("email"):
-					return "email_not_supported"  # people are added by username
 				person = op.set.get("user_id")
 				if not (person is String) or db.user_by_id(person).is_empty():
 					return "unknown_user"
@@ -151,16 +151,22 @@ func _policy(uid: String, op: Dictionary, existing: Dictionary, creating_scope: 
 			var email: Variant = Merge.value(existing, "email") if not existing.is_empty() else null
 			if becomes_active and email is String and _active_member_with_email(scope, email, op.id) != "":
 				return "already_in_group"
-			if becomes_active:
-				var active := 0
-				for m in db.entities_of_type(scope, "member"):
-					if not Merge.value(m, "removed"):
-						active += 1
-				if active >= max_group_members:
-					return "group_full"
-		"recurring":
-			if existing.is_empty() and op.set.get("author") != db.member_id_for(scope, uid):
-				return "author_must_be_self"
+			if becomes_active and is_full(scope):
+				return "group_full"
+		"expense", "settlement", "recurring":
+			# Whoever adds one is its author; afterwards only they change it
+			# (edit, delete, restore), unless they've left the group.
+			var mine := db.member_id_for(scope, uid)
+			if existing.is_empty():
+				if not op.set.has("author") and op.type != "recurring" and mine != "":
+					op.set["author"] = mine  # (an app from before authors were recorded)
+				elif op.set.get("author") != mine:
+					return "author_must_be_self"
+			else:
+				if op.set.has("author") and op.set.author != Merge.value(existing, "author"):
+					return "author_immutable"
+				if not may_change(scope, uid, existing):
+					return "not_author"
 		"comment":
 			var my_member := db.member_id_for(scope, uid)
 			if existing.is_empty():
@@ -169,6 +175,22 @@ func _policy(uid: String, op: Dictionary, existing: Dictionary, creating_scope: 
 			elif Merge.value(existing, "author") != my_member:
 				return "not_comment_author"
 	return ""
+
+
+## Whether a group has as many people as it may have (invited ones count).
+func is_full(scope: String) -> bool:
+	var active := 0
+	for m in db.entities_of_type(scope, "member"):
+		if not Merge.value(m, "removed"):
+			active += 1
+	return active >= max_group_members
+
+
+## Whether `uid` may change this expense, payment or repeating expense
+## (Schema.may_change: its author, or anyone once the author has left).
+func may_change(scope: String, uid: String, row: Dictionary) -> bool:
+	var author: Variant = Merge.value(row, "author")
+	return Schema.may_change(row, db.member_id_for(scope, uid), db.get_entity(str(author)) if author is String else {})
 
 
 ## True when `uid` is an active member with the owner role.
@@ -202,6 +224,10 @@ func can_write(scope: String, uid: String) -> bool:
 func _write(existing: Dictionary, op: Dictionary, actor: String, quiet: bool = false) -> int:
 	var was_new := existing.is_empty()
 	var row: Dictionary = Merge.new_row(op.id, op.type, op.scope) if was_new else existing
+	var before := {}  # the values this op replaces, for the activity log
+	if not was_new:
+		for f in op.set:
+			before[f] = Merge.value(row, f)
 	var changed := Merge.apply_op(row, op)
 	if changed.is_empty():
 		return 0
@@ -211,6 +237,10 @@ func _write(existing: Dictionary, op: Dictionary, actor: String, quiet: bool = f
 	if not quiet:
 		var kind := _kind(row, changed, was_new)
 		var summary := _summary(row, changed)
+		if not was_new:
+			var c := _changes(row, changed, before)
+			if not c.is_empty():
+				summary["changes"] = c
 		db.add_activity(seq, row.scope, actor, row.type, row.id, kind, summary)
 		if kind == "create" and row.type in ["expense", "settlement", "comment", "member"]:
 			notifications.append({"scope": row.scope, "actor": actor, "type": row.type, "id": row.id, "summary": summary})
@@ -228,6 +258,8 @@ func _project(row: Dictionary) -> void:
 			if email is String:
 				db.set_member_email(row.scope, row.id, email)
 			var u: Variant = Merge.value(row, "user_id")
+			if u is String or Merge.value(row, "removed"):
+				db.delete_invite(row.id)  # joined, or no longer wanted
 			if u is String and u != "":
 				db.set_membership(row.scope, row.id, u, not Merge.value(row, "removed"))
 				if Merge.value(row, "removed"):
@@ -272,6 +304,8 @@ func _summary(row: Dictionary, changed: Array) -> Dictionary:
 			if fin is Dictionary:
 				s["amount"] = fin.amount
 				s["currency"] = fin.currency
+			if Merge.value(row, "recurring") != null:
+				s["repeat"] = true
 		"settlement":
 			var fin: Variant = Merge.value(row, "fin")
 			if fin is Dictionary:
@@ -290,6 +324,41 @@ func _summary(row: Dictionary, changed: Array) -> Dictionary:
 				s["amount"] = rfin.amount
 				s["currency"] = rfin.currency
 	return s
+
+
+## What an edit changed, for the activity feed: {field: [before, after]} for
+## the fields people read (money as {"amount", "currency"}, long text cut
+## short, a photo as {"photo", "turns"} or null). Flags (deleted, removed)
+## are the row's kind.
+func _changes(row: Dictionary, changed: Array, before: Dictionary) -> Dictionary:
+	var out := {}
+	for f in changed:
+		if f in ["deleted", "removed", "author", "user_id", "email", "parent_id", "recurring", "every", "start"]:
+			continue
+		out[f] = [_shown(f, before.get(f)), _shown(f, Merge.value(row, f))]
+	return out
+
+
+static func _shown(field: String, v: Variant) -> Variant:
+	match field:
+		"fin":
+			if not (v is Dictionary):
+				return null
+			var m := {"amount": v.get("amount"), "currency": v.get("currency")}
+			for k in ["from", "to"]:  # a payment's
+				if v.has(k):
+					m[k] = v[k]
+			if v.has("split"):  # an expense's: who paid and how it's split
+				m["split"] = v.split.get("method")
+				m["people"] = v.get("owed", []).size()
+			return m
+		"receipt":
+			# Which photo (the start of its hash) and how it's turned: enough to
+			# tell a turned photo from a new one. (Older rows say true/false.)
+			return {"photo": str(v.sha256).left(12), "turns": int(v.get("turns", 0))} if v is Dictionary else null
+		"notes", "text":
+			return str(v).left(80) if v != null else ""
+	return v
 
 
 ## What `debtor` owes `creditor` in a group, per currency, by the group's own
@@ -370,13 +439,61 @@ func add_due_recurring(today: String) -> int:
 				continue
 			server_write(rule.scope, "expense", id, {
 				"fin": fin, "description": Merge.value(rule, "description"), "category": Merge.value(rule, "category"),
-				"notes": Merge.value(rule, "notes"), "date": date, "receipt": null, "recurring": rule.id, "deleted": false,
+				"notes": Merge.value(rule, "notes"), "date": date, "receipt": null, "recurring": rule.id,
+				"author": Merge.value(rule, "author"), "deleted": false,
 			}, str(actor) if actor is String else "server")
 			added += 1
 	if not db.commit():
 		db.rollback()
 		return 0
 	return added
+
+
+## Expenses and payments from before authors were recorded get theirs: the
+## member of whoever added them, from the activity log (for a repeating
+## expense's, the rule's author). Runs once; returns how many it filled in.
+func backfill_authors() -> int:
+	if db.get_meta_value("authors_backfilled", "") == "1":
+		return 0
+	var n := 0
+	db.begin()
+	for type in ["expense", "settlement"]:
+		for row in db.entities_by_type(type):
+			if Merge.value(row, "author") != null:
+				continue
+			var member := db.member_id_of_any(row.scope, db.creator_of(row.id))
+			var rule_id: Variant = Merge.value(row, "recurring")
+			var rule := db.get_entity(rule_id) if rule_id is String else {}
+			if member == "" and not rule.is_empty():
+				member = str(Merge.value(rule, "author"))
+			if member != "" and not db.get_entity(member).is_empty():
+				server_write(row.scope, type, row.id, {"author": member}, "server", true)
+				n += 1
+	db.set_meta_value("authors_backfilled", "1")
+	if not db.commit():
+		db.rollback()
+		return 0
+	return n
+
+
+## Members invited by email (before usernames) carried the address in their
+## record, which everyone in the group receives. It moves out of there; the
+## server's own list (member_emails) still links them when they sign in. Runs
+## once; returns how many it cleaned.
+func hide_member_emails() -> int:
+	if db.get_meta_value("member_emails_hidden", "") == "1":
+		return 0
+	var n := 0
+	db.begin()
+	for row in db.entities_by_type("member"):
+		if Merge.value(row, "email") != null:
+			server_write(row.scope, "member", row.id, {"email": null}, "server", true)
+			n += 1
+	db.set_meta_value("member_emails_hidden", "1")
+	if not db.commit():
+		db.rollback()
+		return 0
+	return n
 
 
 func _members_active(scope: String, ids: Array) -> bool:
@@ -404,8 +521,9 @@ func forget_user(uid: String) -> void:
 			set["removed"] = true
 		if Merge.value(row, "email") != null:
 			set["email"] = null
-			db.forget_member_email(row.scope, row.id)
+		db.forget_member_email(row.scope, row.id)
 		server_write(row.scope, "member", row.id, set, uid)
+		db.forget_member_name(row.id, DELETED_NAME)
 
 
 ## After a username change: shows the new name in every group (call inside a transaction).

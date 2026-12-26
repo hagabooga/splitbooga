@@ -89,6 +89,10 @@ func finish(uid: String, p: Dictionary) -> Dictionary:
 		DirAccess.remove_absolute(part)
 		db.delete_blob(sha)
 		return {"__err": "hash_mismatch"}
+	if not ImageInfo.is_acceptable(FileAccess.get_file_as_bytes(part), str(b["mime"])):
+		DirAccess.remove_absolute(part)
+		db.delete_blob(sha)
+		return {"__err": "not_a_photo"}
 	var final_path := _final(sha)
 	DirAccess.make_dir_recursive_absolute(final_path.get_base_dir())
 	if DirAccess.rename_absolute(part, final_path) != OK:

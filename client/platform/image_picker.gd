@@ -68,14 +68,14 @@ func _pick_fallback() -> void:
 func _pick_web() -> void:
 	_js_callback = JavaScriptBridge.create_callback(_on_web_file)
 	var window = JavaScriptBridge.get_interface("window")
-	window.splitboogaPicked = _js_callback
+	window.boogawisePicked = _js_callback
 	JavaScriptBridge.eval("""
 	(function () {
 		var input = document.createElement('input');
 		input.type = 'file';
 		input.accept = 'image/*';
 		var done = false;
-		function finish(v) { if (!done) { done = true; window.splitboogaPicked(v); } }
+		function finish(v) { if (!done) { done = true; window.boogawisePicked(v); } }
 		input.addEventListener('cancel', function () { finish(''); });
 		input.onchange = function () {
 			var f = input.files && input.files[0];

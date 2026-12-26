@@ -275,8 +275,13 @@ func test_recurring_expenses() -> void:
 	var upcoming := alice.store.get_row(Recurrence.occurrence_id(r.recurring_id, next))
 	eq(Merge.value(upcoming, "fin").amount, 130000, "with the new amount")
 	eq(Merge.value(upcoming, "description"), "Rent (new)", "and description")
+	eq(Merge.value(upcoming, "author"), me, "added in the name of whoever set it up")
 	eq(Merge.value(alice.store.get_row(r.id), "fin").amount, 120000, "the first one is unchanged")
 	eq(alice.ledger.update_recurring("nope", {"notes": "x"}).get("error"), "unknown_recurring")
+	# Only whoever set it up changes or stops it (and the ones it added).
+	eq(bob.ledger.update_recurring(r.recurring_id, {"notes": "x"}).get("error"), "not_author", "bob can't change alice's")
+	eq(bob.ledger.stop_recurring(r.recurring_id).get("error"), "not_author", "or stop it")
+	eq(bob.ledger.update_expense(upcoming.id, {"notes": "x"}).get("error"), "not_author", "or edit one it added")
 
 	check(alice.ledger.stop_recurring(r.recurring_id).ok, "stop")
 	check(await settle(), "synced")
@@ -295,7 +300,7 @@ func test_recurring_expenses() -> void:
 ## Notifications: what's new goes to the people it concerns, as an empty push;
 ## their service worker then fetches the text with its subscription secret.
 func test_push_notifications() -> void:
-	start_server({"push_key": preload("res://tests/unit/test_google.gd").TEST_PUSH_KEY, "public_url": "https://split.example.com"})
+	start_server({"push_key": preload("res://tests/unit/test_google.gd").TEST_PUSH_KEY, "public_url": "http://split.example.com", "push_hosts": ["push.example.com"]})
 	var sent := []
 	server.push.sender = func(endpoint: String, headers: PackedStringArray) -> int:
 		sent.append({"endpoint": endpoint, "headers": headers})
@@ -344,7 +349,7 @@ func test_push_notifications() -> void:
 ## "Remind to pay": the server works out the amount, notifies, logs it in the
 ## group's activity, and allows one a day per person per group.
 func test_remind_to_pay() -> void:
-	start_server({"push_key": preload("res://tests/unit/test_google.gd").TEST_PUSH_KEY, "public_url": "https://split.example.com"})
+	start_server({"push_key": preload("res://tests/unit/test_google.gd").TEST_PUSH_KEY, "public_url": "http://split.example.com", "push_hosts": ["push.example.com"]})
 	server.push.sender = func(_e: String, _h: PackedStringArray) -> int: return 201
 	var alice := make_client("alice")
 	var bob := make_client("bob")
@@ -515,7 +520,8 @@ func test_backup_and_restore() -> void:
 	restored.close()
 	eq(Backup.restore(r.path, "correct horse battery", target).get("ok"), false, "never restores over existing data")
 
-	# Only the newest Backup.KEEP are kept.
+	# Only the newest Backup.KEEP are kept, by date, whatever the name (these
+	# old ones are named like backups from before the app was renamed).
 	for i in Backup.KEEP + 2:
 		var f := FileAccess.open(backups.path_join("splitbooga-2000-01-%02d-000000.sbk" % (i + 1)), FileAccess.WRITE)
 		f.store_string("old")
@@ -526,13 +532,46 @@ func test_backup_and_restore() -> void:
 	rm_rf(backups)
 
 
-## Two devices edit while offline, then reconnect and converge.
+## From before the app was renamed (splitbooga): a desktop's data folder moves
+## into the new one, and the database file takes the new name, data and all.
+func test_data_from_before_the_rename() -> void:
+	var root := ProjectSettings.globalize_path("user://test_runs/rename_%d" % (randi() % 100000))
+	var old := root.path_join("splitbooga")
+	var here := root.path_join("Boogawise")
+	var db := ServerDB.new()
+	check(db.open(old.path_join("server")), "a database in the old folder")
+	db.set_meta_value("probe", "kept")
+	db.close()
+	check(DirAccess.rename_absolute(old.path_join("server").path_join(ServerDB.FILE), old.path_join("server").path_join(ServerDB.OLD_FILE)) == OK, "named the old way")
+	DirAccess.make_dir_recursive_absolute(old.path_join("profiles/default"))
+	FileAccess.open(old.path_join("settings.cfg"), FileAccess.WRITE).store_string("[ui]\ntheme=\"light\"\n")
+	DirAccess.make_dir_recursive_absolute(here.path_join("profiles"))  # one already here stays
+	var main := preload("res://main.gd")
+	eq(main.move_old_data(here, old), [], "nothing stuck")
+	check(DirAccess.dir_exists_absolute(here.path_join("server")) and not DirAccess.dir_exists_absolute(old.path_join("server")), "the server's data moved")
+	check(FileAccess.file_exists(here.path_join("settings.cfg")), "the settings moved")
+	check(DirAccess.dir_exists_absolute(old.path_join("profiles/default")), "what already exists here isn't replaced")
+	var again := ServerDB.new()
+	check(again.open(here.path_join("server")), "opens")
+	eq(again.get_meta_value("probe"), "kept", "the same data")
+	again.close()
+	check(FileAccess.file_exists(here.path_join("server").path_join(ServerDB.FILE)), "under the new file name")
+	check(not FileAccess.file_exists(here.path_join("server").path_join(ServerDB.OLD_FILE)), "not the old one")
+	eq(main.move_old_data(here, old), [], "a second run does nothing")
+	rm_rf(root)
+
+
+## Devices edit while offline, then reconnect and converge. Only whoever
+## added an expense changes it, so the edits that race are one person's two
+## devices; someone else's change to it is refused and rolled back.
 func test_offline_edits_converge() -> void:
 	start_server()
 	var alice := make_client("alice")
+	var phone := make_client("alice_phone")
 	var bob := make_client("bob")
 	await frames(2)
 	await sign_in(alice, "alice@example.com", "Alice")
+	await sign_in(phone, "alice@example.com", "Alice")
 	await sign_in(bob, "bob@example.com", "Bob")
 	var g := alice.ledger.create_group("Flat", "USD", [person(bob)])
 	check(await settle(), "group synced")
@@ -542,40 +581,52 @@ func test_offline_edits_converge() -> void:
 	check(e1.ok and e2.ok, "expenses %s %s" % [str(e1), str(e2)])
 	check(await settle(), "expenses synced")
 	eq(bob.ledger.expenses(scope).size(), 2, "bob has both expenses")
+	eq(phone.ledger.expenses(scope).size(), 2, "so does alice's phone")
 
-	alice.sync.set_enabled(false)
-	bob.sync.set_enabled(false)
+	for app in [alice, phone, bob]:
+		app.sync.set_enabled(false)
 	await frames(2)
 	var a_mine := alice.ledger.my_member_id(scope)
 	var b_mine := bob.ledger.my_member_id(scope)
+	var rejected := []
+	bob.sync.op_rejected.connect(func(_op, reason): rejected.append(reason))
 
 	# Same field on both devices: the later edit wins.
-	check(alice.ledger.update_expense(e1.id, {"description": "Dinner (alice)"}).ok, "a edit")
+	check(alice.ledger.update_expense(e1.id, {"description": "Dinner (laptop)"}).ok, "laptop edit")
 	await sleep_ms(25)
-	check(bob.ledger.update_expense(e1.id, {"description": "Dinner (bob)"}).ok, "b edit")
+	check(phone.ledger.update_expense(e1.id, {"description": "Dinner (phone)"}).ok, "phone edit")
 	# Different fields: both survive (money is one register, notes another).
-	check(alice.ledger.update_expense(e1.id, {"amount": 12000}).ok, "a amount")
-	check(bob.ledger.update_expense(e1.id, {"notes": "bob was here"}).ok, "b notes")
+	check(alice.ledger.update_expense(e1.id, {"amount": 12000}).ok, "laptop amount")
+	check(phone.ledger.update_expense(e1.id, {"notes": "phone was here"}).ok, "phone notes")
 	# Edit vs delete: the later write wins.
-	check(alice.ledger.update_expense(e2.id, {"description": "Taxi home"}).ok, "a taxi")
+	check(alice.ledger.update_expense(e2.id, {"description": "Taxi home"}).ok, "laptop taxi")
 	await sleep_ms(25)
-	check(bob.ledger.delete_expense(e2.id).ok, "b delete")
-	# New data on both sides.
-	check(alice.ledger.add_expense(scope, {"description": "Groceries", "amount": 4550}).ok, "a groceries")
-	check(bob.ledger.add_settlement(scope, b_mine, a_mine, 2500, "USD").ok, "b settles up")
-	eq(alice.store.pending_count(), 4, "alice queued 4 ops offline")
-	eq(bob.store.pending_count(), 4, "bob queued 4 ops offline")
+	check(phone.ledger.delete_expense(e2.id).ok, "phone delete")
+	# Bob may not change alice's expense; an app that tries anyway (say an old
+	# version) sees the server refuse it and the change roll back.
+	eq(bob.ledger.update_expense(e1.id, {"notes": "bob was here"}).get("error"), "not_author", "only the author edits")
+	eq(bob.ledger.delete_expense(e1.id).get("error"), "not_author", "or deletes")
+	bob.store.add_op(Schema.make_op(scope, "expense", e1.id, {"notes": "bob was here"}, bob.hlc.tick()))
+	eq(Merge.value(bob.store.get_row(e1.id), "notes"), "bob was here", "(shown on his phone until the server says no)")
+	# New data on all sides.
+	check(alice.ledger.add_expense(scope, {"description": "Groceries", "amount": 4550}).ok, "laptop groceries")
+	check(bob.ledger.add_settlement(scope, b_mine, a_mine, 2500, "USD").ok, "bob settles up")
+	eq(alice.store.pending_count(), 4, "the laptop queued 4 ops offline")
+	eq(phone.store.pending_count(), 3, "the phone 3")
+	eq(bob.store.pending_count(), 2, "bob 2")
 
-	alice.sync.set_enabled(true)
-	bob.sync.set_enabled(true)
+	for app in [alice, phone, bob]:
+		app.sync.set_enabled(true)
 	check(await settle(), "converged after reconnect")
 
 	var e1a := alice.store.get_row(e1.id)
 	var e1b := bob.store.get_row(e1.id)
-	eq(Protocol.canonical(e1a.f), Protocol.canonical(e1b.f), "E1 identical on both devices")
-	eq(Merge.value(e1a, "description"), "Dinner (bob)", "later description wins")
-	eq(Merge.value(e1a, "fin").amount, 12000, "alice's amount kept")
-	eq(Merge.value(e1a, "notes"), "bob was here", "bob's notes kept")
+	eq(Protocol.canonical(e1a.f), Protocol.canonical(e1b.f), "E1 identical on alice's laptop and bob's phone")
+	eq(Protocol.canonical(e1a.f), Protocol.canonical(phone.store.get_row(e1.id).f), "and alice's phone")
+	eq(Merge.value(e1a, "description"), "Dinner (phone)", "later description wins")
+	eq(Merge.value(e1a, "fin").amount, 12000, "the laptop's amount kept")
+	eq(Merge.value(e1a, "notes"), "phone was here", "the phone's notes kept, not bob's")
+	eq(rejected, ["not_author"], "bob's edit was refused")
 	eq(Merge.value(alice.store.get_row(e2.id), "deleted"), true, "later delete wins")
 	eq(Protocol.canonical(e1a.f), Protocol.canonical(server.db.get_entity(e1.id).f), "server agrees")
 	eq(alice.ledger.expenses(scope).size(), 2, "dinner + groceries visible")
@@ -583,6 +634,90 @@ func test_offline_edits_converge() -> void:
 	# Alice paid 120 + 45.50 split in two; Bob paid back 25.
 	eq(alice.ledger.my_net(scope), {"USD": 6000 + 2275 - 2500}, "alice's balance")
 	eq(bob.ledger.activity(scope).size() > 0, true, "activity feed synced")
+
+
+## Only whoever added an expense or payment changes it (edit, delete,
+## restore); anyone in the group may once they've left it. Group settings
+## stay open to everyone. The activity feed says what changed, from what to what.
+func test_author_only_and_activity() -> void:
+	start_server()
+	var alice := make_client("alice")
+	var bob := make_client("bob")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	await sign_in(bob, "bob@example.com", "Bob")
+	var g := alice.ledger.create_group("Trip", "EUR", [person(bob)])
+	check(await settle(), "synced")
+	var scope: String = g.scope
+	var a_mine := alice.ledger.my_member_id(scope)
+	var b_mine := bob.ledger.my_member_id(scope)
+	var year := Schema.today().left(4)
+	var e := alice.ledger.add_expense(scope, {"description": "Dinner", "amount": 9000, "date": year + "-01-05"})
+	var p := alice.ledger.add_settlement(scope, b_mine, a_mine, 1000, "EUR")
+	check(e.ok and p.ok, "alice adds an expense and records bob's payment")
+	check(await settle(), "synced")
+	eq(Merge.value(bob.store.get_row(e.id), "author"), a_mine, "the expense records who added it")
+	eq(Merge.value(bob.store.get_row(p.id), "author"), a_mine, "so does the payment")
+	check(alice.ledger.can_change(alice.store.get_row(e.id)), "alice may change it")
+	check(not bob.ledger.can_change(bob.store.get_row(e.id)), "bob may not")
+	eq(bob.ledger.update_expense(e.id, {"amount": 100}).get("error"), "not_author", "bob can't edit it")
+	eq(bob.ledger.delete_expense(e.id).get("error"), "not_author", "or delete it")
+	eq(bob.ledger.delete_settlement(p.id).get("error"), "not_author", "or the payment alice recorded")
+
+	# The server refuses it too, whatever an app sends.
+	var bfin := SplitCalc.build_fin(500, "EUR", [{"m": b_mine, "a": 500}], SplitCalc.equal_split([b_mine]))
+	var edit := Schema.make_op(scope, "expense", e.id, {"description": "mine now"}, bob.hlc.tick())
+	var claim := Schema.make_op(scope, "expense", e.id, {"author": b_mine}, bob.hlc.tick())
+	var as_alice := Schema.make_op(scope, "expense", Uuid7.generate(), {"fin": bfin, "description": "x", "date": Schema.today(), "author": a_mine}, bob.hlc.tick())
+	var undo := Schema.make_op(scope, "settlement", p.id, {"deleted": true}, bob.hlc.tick())
+	var r: Dictionary = await bob.sync.rpc.request(Protocol.SYNC_PUSH, {"ops": [edit, claim, as_alice, undo]})
+	eq(r.r.results.map(func(x): return x.get("reason")), ["not_author", "author_immutable", "author_must_be_self", "not_author"], "server rules")
+	# An app from before authors were recorded sends none: the server fills it in.
+	var legacy := Schema.make_op(scope, "expense", Uuid7.generate(), {"fin": bfin, "description": "Snacks", "date": Schema.today()}, bob.hlc.tick())
+	r = await bob.sync.rpc.request(Protocol.SYNC_PUSH, {"ops": [legacy]})
+	eq(r.r.results[0].status, "ok", "accepted")
+	eq(Merge.value(server.db.get_entity(legacy.id), "author"), b_mine, "with bob as its author")
+
+	# Expenses from before authors were recorded get theirs from the activity log, once.
+	var afin := SplitCalc.build_fin(700, "EUR", [{"m": a_mine, "a": 700}], SplitCalc.equal_split([a_mine]))
+	var old_id := Uuid7.generate()
+	server.db.begin()
+	server.sync.server_write(scope, "expense", old_id, {"fin": afin, "description": "Old one", "date": Schema.today(), "deleted": false}, alice.session.user_id())
+	server.db.set_meta_value("authors_backfilled", "")
+	check(server.db.commit(), "an old-style expense")
+	eq(server.sync.backfill_authors(), 1, "one to fill in")
+	eq(Merge.value(server.db.get_entity(old_id), "author"), a_mine, "alice added it")
+	eq(server.sync.backfill_authors(), 0, "only once")
+	server.add_due_recurring()  # (tells the apps)
+
+	# Group settings: anyone in the group.
+	check(bob.ledger.update_group(scope, {"name": "Lisbon trip", "default_currency": "USD", "simplify_debts": true}).ok, "bob changes the group's settings")
+	check(alice.ledger.update_expense(e.id, {"description": "Dinner out", "amount": 12000, "date": year + "-01-06", "notes": "with dessert"}).ok, "alice edits hers")
+	check(alice.ledger.delete_settlement(p.id).ok, "alice deletes the payment she recorded")
+	check(await settle(), "synced")
+	eq(Merge.value(alice.ledger.group(scope), "name"), "Lisbon trip", "bob's settings apply")
+
+	var lines := []
+	for a in bob.ledger.activity(scope):
+		lines.append(ActivityScreen.describe(bob.ledger, scope, a))
+	for want in [
+		"You renamed the group from \"Trip\" to \"Lisbon trip\", changed the default currency from EUR to USD and turned simplify debts on.",
+		"alice edited \"Dinner out\": renamed from \"Dinner\", amount from €90.00 to €120.00, date from %s to %s, notes added." % [UiKit.short_date(year + "-01-05"), UiKit.short_date(year + "-01-06")],
+		"alice deleted a payment (You paid alice €10.00).",
+		"You paid alice €10.00 (recorded by alice).",
+		"You added \"Snacks\" (€5.00).",
+	]:
+		check(lines.has(want), "bob's activity has: %s\n  (has: %s)" % [want, "\n   ".join(lines)])
+
+	# Once alice has left the group, the rest may change what she added.
+	check(bob.ledger.add_settlement(scope, b_mine, a_mine, 6000, "EUR").ok, "bob pays alice back")
+	check(await settle(), "synced")
+	check(alice.ledger.leave_group(scope).ok, "alice leaves")
+	check(await settle(), "synced")
+	check(bob.ledger.can_change(bob.store.get_row(e.id)), "bob may change it now")
+	check(bob.ledger.update_expense(e.id, {"notes": "alice left"}).ok, "bob edits it")
+	check(await settle(), "synced")
+	eq(Merge.value(server.db.get_entity(e.id), "notes"), "alice left", "the server took it")
 
 
 ## Pushing the same op twice is harmless (lost-ack retry).
@@ -656,7 +791,7 @@ func test_server_rejects_and_client_rolls_back() -> void:
 ## Google sign-in, with Google's token exchange replaced by a fake.
 func test_google_sign_in_flow() -> void:
 	start_server({"google_client_id": "test-client.apps.googleusercontent.com"})
-	server.google.exchange = func(code: String, _verifier: String, _nonce: String) -> Dictionary:
+	server.google.exchange = func(code: String, _verifier: String, _nonce: String, _redirect: String) -> Dictionary:
 		if code == "bad":
 			return {"error": "invalid_grant"}
 		return {"sub": "google:sub-" + code, "email": code + "@example.com", "name": code.capitalize()}
@@ -684,7 +819,7 @@ func test_google_sign_in_flow() -> void:
 	check(dave.sign_in_pending(), "pending sign-in restored after restart")
 
 	# A second copy of the app sharing that storage (on a phone, the "Back to
-	# splitbooga" link opens one in the browser tab) must not lock the first out.
+	# Boogawise" link opens one in the browser tab) must not lock the first out.
 	var pending_text := FileAccess.get_file_as_string(dave.session.base_dir.path_join(ClientApp.PENDING_LOGIN_FILE))
 	check(pending_text != "", "pending sign-in saved")
 	var copy_dir := run_dir.path_join("client_dave_copy")
@@ -700,10 +835,10 @@ func test_google_sign_in_flow() -> void:
 	var resp := await _http_get("/auth/google/callback?state=nope&code=dave")
 	check(resp.body.contains("expired"), "unknown state refused")
 	# Google redirects the browser back with a code.
-	resp = await _http_get("/auth/google/callback?state=%s&code=dave" % q.state.uri_encode())
+	resp = await google_returns(q.state, dave._login.poll_token, "dave")
 	eq(resp.code, 200, "callback http 200")
 	check(resp.body.contains("dave@example.com"), "success page names the account")
-	check(not resp.body.contains("Back to splitbooga"), "no back link when the app gave none")
+	check(not resp.body.contains("Back to Boogawise"), "no back link when the app gave none")
 	check(await wait_until(func(): return dave.is_signed_in(), 10.0), "restarted app picked up the session")
 	check(not dave.sign_in_pending(), "pending sign-in cleared")
 	check(await wait_until(func(): return dave_copy.is_signed_in(), 10.0), "the second copy is signed in too")
@@ -722,11 +857,19 @@ func test_google_sign_in_flow() -> void:
 	# Web app: the result page links back to it, but only to safe places.
 	var rpc: RpcClient = dave.sync.rpc
 	var ok_start: Dictionary = await rpc.request(Protocol.AUTH_GOOGLE_START, {"return_url": "http://localhost:8060/"})
-	resp = await _http_get("/auth/google/callback?state=%s&code=erin" % str(ok_start.r.login_id).uri_encode())
+	resp = await google_returns(ok_start.r.login_id, ok_start.r.poll_token, "erin")
 	check(resp.body.contains("href=\"http://localhost:8060/\""), "back link to the local web app")
 	var evil: Dictionary = await rpc.request(Protocol.AUTH_GOOGLE_START, {"return_url": "https://evil.example/phish"})
-	resp = await _http_get("/auth/google/callback?state=%s&code=frank" % str(evil.r.login_id).uri_encode())
+	resp = await google_returns(evil.r.login_id, evil.r.poll_token, "frank")
 	check(not resp.body.contains("evil.example"), "foreign return url dropped")
+	# The site's old address (still served after a move to a new domain) counts as safe.
+	server.config.old_public_urls = "https://old.example/, https://older.example"
+	var old_site: Dictionary = await rpc.request(Protocol.AUTH_GOOGLE_START, {"return_url": "https://older.example/index.html"})
+	resp = await google_returns(old_site.r.login_id, old_site.r.poll_token, "gina")
+	check(resp.body.contains("href=\"https://older.example/index.html\""), "back link to the old address")
+	var lookalike: Dictionary = await rpc.request(Protocol.AUTH_GOOGLE_START, {"return_url": "https://old.example.evil.example/"})
+	resp = await google_returns(lookalike.r.login_id, lookalike.r.poll_token, "hank")
+	check(not resp.body.contains("evil.example"), "a look-alike of the old address is dropped")
 
 
 ## Several copies of the app on one phone (browser tabs share storage): one
@@ -734,7 +877,7 @@ func test_google_sign_in_flow() -> void:
 ## are signed in, and a copy that was just sitting on the sign-in screen too.
 func test_google_sign_in_copies_follow_each_other() -> void:
 	start_server({"google_client_id": "test-client.apps.googleusercontent.com"})
-	server.google.exchange = func(code: String, _v: String, _n: String) -> Dictionary:
+	server.google.exchange = func(code: String, _v: String, _n: String, _r: String) -> Dictionary:
 		return {"sub": "google:sub-" + code, "email": code + "@example.com", "name": code.capitalize()}
 	var tab_a := make_client("tab_a")
 	var tab_b := make_client("tab_b")
@@ -758,7 +901,7 @@ func test_google_sign_in_copies_follow_each_other() -> void:
 	# Google finishes b's sign-in (a's was abandoned in the browser).
 	var url: String = urls["b"]
 	var q := HttpServer.parse_query(url.substr(url.find("?") + 1))
-	var resp := await _http_get("/auth/google/callback?state=%s&code=gina" % q.state.uri_encode())
+	var resp := await google_returns(q.state, tab_b._login.poll_token, "gina")
 	check(resp.body.contains("You're signed in"), "google finished")
 	for tab in [tab_a, tab_b, tab_c]:
 		check(await wait_until(func(): return tab.is_signed_in(), 10.0), "%s signed in" % tab.profile)
@@ -774,7 +917,8 @@ func test_receipt_blob_roundtrip() -> void:
 	await frames(2)
 	await sign_in(alice, "alice@example.com", "Alice")
 	await sign_in(eve, "eve@example.com", "Eve")
-	var bytes := PackedByteArray()
+	var small := Image.create(8, 6, false, Image.FORMAT_RGB8)
+	var bytes := small.save_jpg_to_buffer()  # a real photo, padded to several chunks
 	for i in 120_000:
 		bytes.append((i * 7) % 256)
 	var sha := Tokens.sha256(bytes).hex_encode()
@@ -853,6 +997,508 @@ func test_receipt_photo_offline_queue() -> void:
 	eq(Receipts.sha256_hex(got), r.receipt.sha256, "bob downloads identical bytes")
 	check(bob.blobs.has_local(r.receipt.sha256), "cached for offline viewing")
 	check(Receipts.texture(got) != null, "decodes as an image")
+
+
+## In the app: tapping an expense's receipt shows it full screen, zoomable,
+## with the mascot out of the way until Back. (Also from the edit screen.)
+func test_receipt_opens_full_screen() -> void:
+	start_server()
+	var alice := make_client("alice")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	var g := alice.ledger.create_group("Receipts", "EUR")
+	var img := Image.create(1200, 1600, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.9, 0.85, 0.7))
+	var r := alice.add_receipt_photo(img.save_png_to_buffer())
+	var e := alice.ledger.add_expense(g.scope, {"description": "Hotel", "amount": 24000, "receipt": r.receipt})
+	check(e.ok, "expense with receipt")
+	var ui: Control = load("res://client/ui/app_ui.gd").new()
+	ui.app = alice
+	tree.root.add_child(ui)
+	await frames(3)
+	ui.push(ExpenseScreen.make(e.id))
+	await frames(3)
+	check(ui.current() is ExpenseScreen, "still on the expense once the server has it")
+	var photo: Button = _find(ui.current(), func(n: Node): return n is Button and n.has_meta("picture"))
+	check(photo != null, "the receipt is a button")
+	if photo == null:
+		ui.free()
+		return
+	var pic: TextureRect = photo.get_meta("picture")
+	check(await wait_until(func(): return pic.texture != null, 5.0), "the photo shows")
+	photo.pressed.emit()
+	var viewer := ui.current() as ImageViewerScreen
+	check(viewer != null, "opened full screen")
+	if viewer:
+		check(await wait_until(func(): return viewer.view.texture != null, 5.0), "the photo loads")
+		eq(viewer.view.texture.get_size(), Vector2(1200, 1600), "full size")
+		check(not viewer._spinner.visible and not (photo.get_meta("spinner") as Spinner).visible, "no loading circle any more")
+		var shown := viewer.view.texture.get_image()
+		check(shown == null or shown.has_mipmaps(), "with mipmaps, for zooming out")
+		await frames(2)
+		check(viewer.view.size.y > 300.0, "fills the screen: %s" % viewer.view.size)
+		viewer.view.zoom_by(3.0)
+		eq(viewer.view.zoom, 3.0, "zooms")
+		if ui._mascot:
+			check(ui._mascot.is_ducked(), "the mascot steps aside")
+	ui.pop()  # (Back)
+	check(ui.current() is ExpenseScreen, "back on the expense")
+	if ui._mascot:
+		check(not ui._mascot.is_ducked(), "the mascot is back")
+	# The edit screen's photo opens it too, and the edit stays as it was.
+	ui.push(ExpenseEditScreen.make(g.scope, e.id))
+	await frames(3)
+	var edit_photo: Button = _find(ui.current(), func(n: Node): return n is Button and n.has_meta("picture"))
+	check(edit_photo != null, "the edit screen's photo is a button")
+	if edit_photo:
+		var edit_pic: TextureRect = edit_photo.get_meta("picture")
+		check(await wait_until(func(): return edit_pic.texture != null, 5.0), "shown there")
+		var editing: Screen = ui.current()
+		edit_photo.pressed.emit()
+		check(ui.current() is ImageViewerScreen, "opens full screen")
+		ui.pop()
+		check(ui.current() == editing, "back to the same edit screen")
+	ui.free()
+
+
+## While a photo is on its way a circle goes round in its place, here and full
+## screen, and it stops when there turns out to be no photo.
+func test_photo_loading_circle() -> void:
+	start_server()
+	var alice := make_client("alice")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	var g := alice.ledger.create_group("Receipts", "EUR")
+	var receipt := {"sha256": "ab".repeat(32), "mime": "image/jpeg", "size": 1000, "w": 40, "h": 30}
+	var e := alice.ledger.add_expense(g.scope, {"description": "Hotel", "amount": 24000, "receipt": receipt})
+	check(e.ok, "a receipt whose photo nobody has uploaded: %s" % str(e.get("error", "")))
+	check(await settle(), "synced")
+	var ui := _ui(alice)
+	await frames(3)
+	for screen in [ExpenseScreen.make(e.id), ExpenseEditScreen.make(g.scope, e.id), ImageViewerScreen.make(receipt.sha256)]:
+		ui.push(screen)
+		var circle: Spinner = _find(ui.current(), func(n: Node): return n is Spinner)
+		var where: String = screen.get_script().get_global_name()
+		check(circle != null and circle.visible, where + ": going round while it loads")
+		if circle:
+			check(await wait_until(func(): return not circle.visible, 5.0), where + ": stops when there's no photo")
+			check(_find(ui.current(), func(n: Node): return n is Label and n.text.begins_with("The photo isn't available yet")) != null, where + ": and says why")
+		ui.pop()
+		await frames(1)
+	ui.free()
+
+
+## Turning a receipt photo. In the viewer: kept (one change, when it closes)
+## for whoever added the expense, then shown turned everywhere and told in
+## the activity; anyone else turns it just to look. On the edit screen: turned
+## before saving, a new expense too.
+func test_receipt_turns_are_kept() -> void:
+	start_server()
+	var alice := make_client("alice")
+	var bob := make_client("bob")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	await sign_in(bob, "bob@example.com", "Bob")
+	var g := alice.ledger.create_group("Receipts", "EUR", [person(bob)])
+	var img := Image.create(1200, 1600, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.9, 0.85, 0.7))
+	var png := img.save_png_to_buffer()
+	var r := alice.add_receipt_photo(png)
+	var e := alice.ledger.add_expense(g.scope, {"description": "Hotel", "amount": 24000, "receipt": r.receipt})
+	check(e.ok, "expense with receipt")
+	check(await settle(), "synced")
+	check(await wait_until(func(): return alice.blobs.pending_count() == 0, 10.0), "photo uploaded")
+	var turns_at := func(app: ClientApp) -> int: return Receipts.turns_of(Merge.value(app.store.get_row(e.id), "receipt"))
+
+	# Alice added it: she turns it in the viewer, and it stays turned.
+	var ui := _ui(alice)
+	await frames(3)
+	ui.push(ExpenseScreen.make(e.id))
+	await frames(3)
+	var viewer := await _open_receipt(ui)
+	check(viewer != null and viewer.on_turned.is_valid(), "alice's turn is kept")
+	if viewer:
+		var turn: Button = _find(viewer, func(n: Node): return n is Button and n.name == "Turn")
+		turn.pressed.emit()
+		eq(viewer.view.turns, 1, "a quarter turn")
+		check(await wait_until(func(): return not viewer.view.is_animating(), 2.0), "turned")
+		var shown := viewer.view.picture_rect()
+		check(shown.size.x > shown.size.y, "now wider than tall: %s" % shown)
+		eq(turns_at.call(alice), 0, "nothing saved while it's open")
+	ui.pop()
+	eq(turns_at.call(alice), 1, "kept when it closes")
+	eq(alice.pending_count(), 1, "one change")
+	var thumb := await _receipt_thumb(ui)
+	eq(thumb.get_size() if thumb else Vector2.ZERO, Vector2(1600, 1200), "the expense shows it turned")
+	ui.free()
+	check(await settle(), "synced")
+	eq(Receipts.turns_of(Merge.value(server.db.get_entity(e.id), "receipt")), 1, "the server has it")
+	eq(turns_at.call(bob), 1, "and bob")
+	var lines := bob.ledger.activity(g.scope).map(func(a): return ActivityScreen.describe(bob.ledger, g.scope, a))
+	check(lines.has("alice edited \"Hotel\": receipt photo turned."), "told in the activity: %s" % "\n  ".join(lines))
+
+	# Bob didn't add it: he can turn it to look, but it isn't saved.
+	ui = _ui(bob)
+	await frames(3)
+	ui.push(ExpenseScreen.make(e.id))
+	await frames(3)
+	viewer = await _open_receipt(ui)
+	check(viewer != null and not viewer.on_turned.is_valid(), "bob's turn is just to look")
+	if viewer:
+		check(viewer.only_for_now.contains("alice"), "he's told who can: %s" % viewer.only_for_now)
+		eq(viewer.view.turns, 1, "he sees it the way alice turned it")
+		viewer.view.turn_by(1)
+		check(viewer._hint.visible and viewer._hint_text.text == viewer.only_for_now, "and told so when he turns it")
+	ui.pop()
+	eq(turns_at.call(bob), 1, "bob's turn isn't saved")
+	eq(bob.pending_count(), 0, "nothing to sync")
+	ui.free()
+
+	# The edit screen turns it before saving (and its viewer hands turns back).
+	ui = _ui(alice)
+	await frames(3)
+	ui.push(ExpenseEditScreen.make(g.scope, e.id))
+	await frames(3)
+	var editing := ui.current() as ExpenseEditScreen
+	thumb = await _receipt_thumb(ui)
+	eq(thumb.get_size() if thumb else Vector2.ZERO, Vector2(1600, 1200), "shown turned there too")
+	var turn_photo: Button = _find(editing, func(n: Node): return n is Button and n.name == "TurnPhoto")
+	turn_photo.pressed.emit()
+	eq(Receipts.turns_of(editing._receipt), 2, "turned on the edit screen")
+	eq((editing._thumb.get_meta("picture").texture as Texture2D).get_size(), Vector2(1200, 1600), "upside down now: tall again")
+	eq(turns_at.call(alice), 1, "not saved yet")
+	viewer = await _open_receipt(ui)
+	if viewer:
+		eq(viewer.view.turns, 2, "the viewer shows it the same way")
+		viewer.view.turn_by(1)
+	ui.pop()
+	check(ui.current() == editing, "back on the edit screen")
+	eq(Receipts.turns_of(editing._receipt), 3, "the viewer's turn came back")
+	eq(turns_at.call(alice), 1, "still not saved")
+	_button(editing, "Save").pressed.emit()
+	await frames(2)
+	eq(turns_at.call(alice), 3, "saved with the expense")
+	# A new expense: attach, turn, save.
+	ui.push(ExpenseEditScreen.make(g.scope))
+	await frames(3)
+	var adding := ui.current() as ExpenseEditScreen
+	adding._on_photo(png)
+	check(await wait_until(func(): return adding._thumb != null and adding._thumb.get_meta("picture").texture != null, 5.0), "attached")
+	_find(adding, func(n: Node): return n is Button and n.name == "TurnPhoto").pressed.emit()
+	adding._desc.text = "Taxi"
+	adding._amount.text = "12.00"
+	_button(adding, "Save").pressed.emit()
+	await frames(2)
+	var taxi := alice.ledger.expenses(g.scope).filter(func(x): return Merge.value(x, "description") == "Taxi")
+	eq(taxi.size(), 1, "added")
+	if taxi.size() == 1:
+		eq(Receipts.turns_of(Merge.value(taxi[0], "receipt")), 1, "with its photo turned")
+	ui.free()
+	check(await settle(), "synced")
+	eq(Receipts.turns_of(Merge.value(server.db.get_entity(e.id), "receipt")), 3, "the server has the edit's turn")
+
+
+## Changing the theme recolours the open screens where they are (no jump back
+## to the start), and people can keep up to 5 themes of their own, each colour
+## picked by hand.
+func test_themes() -> void:
+	var real_file := Themes.file
+	Themes.file = "user://test_themes.cfg"
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(Themes.file))
+	start_server()
+	var alice := make_client("alice")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	var ui := _ui(alice)
+	await frames(3)
+	eq(ui.theme_choice(), "system", "new here: the same as the device")
+	var device := {"dark": false}
+	ui._system_dark_probe = func() -> bool: return device.dark
+	for dark in [true, false, true]:
+		device.dark = dark
+		ui._next_system_check_ms = 0
+		await frames(2)
+		eq(UiKit.BG, Color((UiKit.DARK if dark else UiKit.LIGHT).BG), "a dark device: dark, a light one: light")
+	check(not FileAccess.file_exists(Themes.file), "nothing picked for them")
+	var home: Screen = ui.current()
+	ui.push(AccountScreen.new())
+	var account: Screen = ui.current()
+	_find(account, func(n: Node): return n is Button and n.name == "Theme").pressed.emit()
+	var themes := ui.current() as ThemesScreen
+	check(themes != null, "Account > Theme")
+
+	# Light: the same screens, where they were, in the new colours.
+	_card_with(themes, "Light").pressed.emit()
+	await frames(2)
+	eq(ui.theme_choice(), "light")
+	eq(UiKit.BG, Color(UiKit.LIGHT.BG), "light colours")
+	eq(ui._bg.color, UiKit.BG)
+	check(ui._stack == [home, account, themes], "still Home > Account > Theme")
+	check(_text_in(_card_with(themes, "Light"), "In use"), "the list shows it in use")
+	check(_text_in(account, "Light"), "and so does Account")
+	var card_style := (_card_with(themes, "Dark").get_theme_stylebox("normal") as StyleBoxFlat)
+	eq(card_style.bg_color, UiKit.CARD, "rebuilt in light")
+
+	# A theme of her own.
+	_button(themes, "Make a new theme").pressed.emit()
+	var maker := ui.current() as ThemeEditScreen
+	check(maker != null, "the theme maker")
+	eq(_count(maker, func(n: Node): return n is Button and str(n.name).begins_with("Colour_")), UiKit.COLOR_INFO.size(), "a colour for everything")
+	eq(UiKit.COLOR_INFO.size(), UiKit.DARK.size(), "every palette colour is listed")
+	var name_edit: LineEdit = _find(maker, func(n: Node): return n is LineEdit)
+	name_edit.text = "Forest"
+	await frames(1)
+	eq(maker._name_text, "Forest", "named")
+	maker.set_colour("ACCENT", Color("#2e7d32"))
+	maker.set_colour("ON_ACCENT", Color.BLACK)
+	_find(maker, func(n: Node): return n is Button and n.name == "Colour_TEXT").pressed.emit()
+	check(maker._picker_popup != null and maker._picker_popup.visible, "a colour picker opens")
+	var picker: ColorPicker = _find(maker._picker_popup, func(n: Node): return n is ColorPicker)
+	eq(picker.color, UiKit.TEXT, "at the colour it has")
+	picker.color_changed.emit(Color("#102030"))
+	eq(maker._colors.TEXT, Color("#102030"), "picking changes it")
+	maker._picker_popup.hide()
+	await frames(2)
+	check(_find(maker, func(n: Node): return n is Label and n.text == "Boogawise" and n.get_theme_color("font_color") == Color.BLACK) != null, "the preview follows")
+	_button(maker, "Save and use").pressed.emit()
+	await frames(3)
+	var mine := Themes.custom()
+	eq(mine.size(), 1, "kept")
+	if mine.size() == 1:
+		eq(mine[0].name, "Forest")
+		eq(ui.theme_choice(), "custom:" + mine[0].id, "and used")
+	check(ui.current() == themes and ui._stack.size() == 3, "back on the list")
+	eq(UiKit.ACCENT, Color("#2e7d32"), "its accent")
+	eq(UiKit.TEXT, Color("#102030"), "its text")
+	eq(UiKit.BG, Color(UiKit.LIGHT.BG), "the rest as it started (light)")
+	eq(ui._title.get_theme_color("font_color"), Color.BLACK, "the top bar's writing")
+	check(_text_in(_card_with(themes, "Forest"), "In use"), "in use on the list")
+
+	# Five at most.
+	for i in 4:
+		check(Themes.save({"name": "T%d" % i, "colors": {"BG": "#000000"}}).ok, "theme %d" % (i + 2))
+	eq(Themes.save({"name": "Sixth", "colors": {}}).get("error"), "too_many", "no sixth")
+	eq(Themes.save({"name": "  ", "colors": {}}).get("error"), "no_name", "a name is needed")
+	themes.restyle()
+	check(_button(themes, "Make a new theme").disabled, "the list says so too")
+	# A theme from before a colour existed gets it from dark or light.
+	var t0: Dictionary = Themes.custom()[1]
+	var p := Themes.palette("custom:" + t0.id, false)
+	eq(p.BG, Color.BLACK)
+	eq(p.ON_ACCENT, Color(UiKit.DARK.ON_ACCENT), "missing colours from dark (its background is dark)")
+	eq(p.size(), UiKit.DARK.size(), "every colour")
+
+	# Edit hers, then delete it while it's in use: back to the default.
+	_button(themes, "Edit").pressed.emit()
+	var editor := ui.current() as ThemeEditScreen
+	check(editor != null and editor.theme_id == mine[0].id, "editing Forest")
+	if editor:
+		eq(editor._name_text, "Forest")
+		eq(editor._colors.ACCENT, Color("#2e7d32"), "with its colours")
+		_button(editor, "Delete theme").pressed.emit()
+		var ask: ConfirmationDialog = _find(editor, func(n: Node): return n is ConfirmationDialog)
+		ask.confirmed.emit()
+		await frames(3)
+	eq(Themes.custom().size(), 4, "deleted")
+	eq(ui.theme_choice(), "system", "back to the device's (dark here)")
+	eq(UiKit.BG, Color(UiKit.DARK.BG))
+	check(ui.current() == themes, "on the list")
+	check(not _button(themes, "Make a new theme").disabled, "room for another")
+	ui.free()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(Themes.file))
+	Themes.file = real_file
+	UiKit.set_dark(true)
+
+
+## "Same as this device" follows the device while the app is open, but never
+## empties a form that's being filled in.
+func test_theme_follows_device() -> void:
+	var real_file := Themes.file
+	Themes.file = "user://test_themes.cfg"
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(Themes.file))
+	start_server()
+	var alice := make_client("alice")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	var ui := _ui(alice)
+	var device := {"dark": false}
+	ui._system_dark_probe = func() -> bool: return device.dark
+	await frames(2)
+	ui.set_theme_choice("system")
+	eq(UiKit.BG, Color(UiKit.LIGHT.BG), "light like the device")
+	device.dark = true
+	ui._next_system_check_ms = 0
+	await frames(2)
+	eq(UiKit.BG, Color(UiKit.DARK.BG), "the device went dark: so does the app")
+	ui.push(NewGroupScreen.new())
+	device.dark = false
+	ui._next_system_check_ms = 0
+	await frames(2)
+	eq(UiKit.BG, Color(UiKit.DARK.BG), "not while a form is open")
+	ui.pop()
+	ui._next_system_check_ms = 0
+	await frames(2)
+	eq(UiKit.BG, Color(UiKit.LIGHT.BG), "once it's closed")
+	ui.set_theme_choice("dark")
+	ui._next_system_check_ms = 0
+	await frames(2)
+	eq(UiKit.BG, Color(UiKit.DARK.BG), "a picked theme stays")
+	ui.free()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(Themes.file))
+	Themes.file = real_file
+	UiKit.set_dark(true)
+
+
+## Browser tabs offer to install the app each time it's opened, until it is.
+func test_install_banner() -> void:
+	start_server()
+	var alice := make_client("alice")
+	var ui := _ui(alice)
+	await frames(2)
+	check(not ui._install_box.visible, "nothing outside a browser")
+	var how := {"v": "prompt"}
+	ui._install_probe = func() -> String: return how.v
+	ui._next_install_check_ms = 0
+	await frames(2)
+	check(ui._install_box.visible, "offered")
+	check(_button(ui._install_box, "Install") != null, "with a button where the browser can ask")
+	how.v = "ios"
+	ui._next_install_check_ms = 0
+	await frames(2)
+	check(_button(ui._install_box, "Install") == null, "iPhone: explained instead")
+	ui.apply_theme()
+	check(ui._install_box.visible, "still there after a theme change")
+	how.v = ""
+	ui._next_install_check_ms = 0
+	await frames(2)
+	check(not ui._install_box.visible, "gone once installed")
+	how.v = "prompt"
+	ui._next_install_check_ms = 0
+	await frames(2)
+	_button(ui._install_box, "Not now").pressed.emit()
+	await frames(2)
+	check(not ui._install_box.visible, "put off until the app is opened again")
+	ui.free()
+
+
+## Account > Reinstall: the browser's own prompt when there is one, steps for
+## this device otherwise, and it follows along when that changes.
+func test_reinstall_screen() -> void:
+	start_server()
+	var alice := make_client("alice")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	var ui := _ui(alice)
+	await frames(2)
+	var now := {"how": "prompt", "where": "tab:desktop"}
+	ui._install_probe = func() -> String: return now.how
+	ui._where_probe = func() -> String: return now.where
+	ui.push(ReinstallScreen.new())
+	await frames(2)
+	var s: ReinstallScreen = ui.current()
+	check(_button(s, "Install") != null and _button(s, "Repair the app") != null, "both")
+	ui._next_install_check_ms = 0
+	await frames(2)
+	check(not ui._install_box.visible, "no second Install button in the banner")
+	check(s.body.get_combined_minimum_size().x <= 328, "fits a 360 wide phone")
+	now.how = ""
+	now.where = "done:desktop"
+	s._next_check_ms = 0
+	await frames(2)
+	check(_button(s, "Install") == null and _find(s, func(n: Node): return n is Label and n.text.begins_with("Boogawise is installed")) != null, "installed from here")
+	now.where = "app:android"
+	alice.sync.set_enabled(false)
+	check(alice.ledger.create_group("Not synced", "EUR").ok, "something unsynced")
+	s._next_check_ms = 0
+	await frames(2)
+	check(_find(s, func(n: Node): return n is Label and n.text.begins_with("Wait before removing")) != null, "warns about unsynced changes")
+	check(_find(s, func(n: Node): return n is Label and n.text.begins_with("1. Hold the Boogawise icon")) != null, "and says how")
+	ui.free()
+
+
+## A long description is cut off in the top bar, so the expense shows it whole.
+func test_expense_shows_its_whole_description() -> void:
+	start_server()
+	var alice := make_client("alice")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	var g := alice.ledger.create_group("Trip", "EUR")
+	var text := "Groceries for the whole weekend, plus charcoal and the big parasol"
+	check(alice.ledger.add_expense(g.scope, {"description": text, "amount": 8450}).ok, "expense")
+	var ui := _ui(alice)
+	await frames(3)
+	ui.push(ExpenseScreen.make(alice.ledger.expenses(g.scope)[0].id))
+	await frames(3)
+	var shown: Label = _find(ui.current(), func(n: Node): return n is Label and n.text == text)
+	check(shown != null, "on the page itself")
+	if shown:
+		check(shown.autowrap_mode != TextServer.AUTOWRAP_OFF and shown.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING, "wrapped, never cut off")
+	eq(ui._title.text, text, "and in the top bar")
+	ui.free()
+
+
+func _ui(app: ClientApp) -> Control:
+	var ui: Control = load("res://client/ui/app_ui.gd").new()
+	ui.app = app
+	tree.root.add_child(ui)
+	return ui
+
+
+## Taps the current screen's receipt photo (once it shows); returns the viewer
+## with the photo loaded, or null.
+func _open_receipt(ui: Control) -> ImageViewerScreen:
+	var photo: Button = _find(ui.current(), func(n: Node): return n is Button and n.has_meta("picture"))
+	check(photo != null, "a photo to tap")
+	if photo == null:
+		return null
+	var pic: TextureRect = photo.get_meta("picture")
+	check(await wait_until(func(): return pic.texture != null, 5.0), "the photo shows")
+	photo.pressed.emit()
+	var viewer := ui.current() as ImageViewerScreen
+	check(viewer != null, "opened full screen")
+	if viewer:
+		check(await wait_until(func(): return viewer.view.texture != null, 5.0), "loaded")
+	return viewer
+
+
+## The current screen's receipt picture, once it shows (its texture), or null.
+func _receipt_thumb(ui: Control) -> Texture2D:
+	var got: Array = [null]
+	await wait_until(func():
+		var photo: Node = _find(ui.current(), func(n: Node): return n is Button and n.has_meta("picture"))
+		got[0] = (photo.get_meta("picture") as TextureRect).texture if photo else null
+		return got[0] != null, 5.0)
+	return got[0]
+
+
+func _find(n: Node, pred: Callable) -> Node:
+	if pred.call(n):
+		return n
+	for ch in n.get_children():
+		var hit := _find(ch, pred)
+		if hit:
+			return hit
+	return null
+
+
+func _count(n: Node, pred: Callable) -> int:
+	var k := 1 if pred.call(n) else 0
+	for ch in n.get_children():
+		k += _count(ch, pred)
+	return k
+
+
+func _button(root: Node, text: String) -> Button:
+	return _find(root, func(n: Node): return n is Button and n.text == text)
+
+
+## The (card) button with a label saying `text`.
+func _card_with(root: Node, text: String) -> Button:
+	return _find(root, func(n: Node): return n is Button and n.text == "" and _text_in(n, text))
+
+
+func _text_in(root: Node, text: String) -> bool:
+	return root != null and _find(root, func(n: Node): return n is Label and n.text == text) != null
 
 
 ## Abuse limits: request rate, idle unauthenticated sockets, photo quota,

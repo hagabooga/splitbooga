@@ -1,6 +1,7 @@
 class_name SignInScreen
 extends Screen
-## Google sign-in (plus a developer sign-in when the server allows it).
+## Signing in with Google, or with an email address and a password
+## (PasswordScreen). Plus a developer sign-in when the server allows it.
 
 var _content: VBoxContainer
 var _dev_email: LineEdit
@@ -10,11 +11,12 @@ var _showing_wait := false
 
 
 func build() -> void:
-	title = "splitbooga"
+	title = "Boogawise"
 	_content = VBoxContainer.new()
 	_content.add_theme_constant_override("separation", 12)
 	body.add_child(_content)
-	app.sign_in_progress.connect(_on_progress)
+	if not app.sign_in_progress.is_connected(_on_progress):  # (build() runs again on a theme change)
+		app.sign_in_progress.connect(_on_progress)
 	refresh()
 
 
@@ -75,12 +77,21 @@ func refresh() -> void:
 	var typed_name := _dev_name.text if _dev_name and is_instance_valid(_dev_name) else ""
 	clear(_content)
 	_content.add_child(UiKit.spacer(36))
-	var hero := UiKit.label("Split expenses with your groups.", 26)
+	var hero := UiKit.label("Split the costs, split the stress.", 26)
 	hero.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_content.add_child(hero)
-	var sub := UiKit.label("Works offline. Syncs when you're back online.", 17, UiKit.MUTED)
+	var sub := UiKit.label("Add what you spent, see who owes whom, settle up in a tap. No signal? Keep going: it all catches up by itself.", 17, UiKit.MUTED)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_content.add_child(sub)
+	if not app.invite_link.is_empty():
+		var p := UiKit.panel(16)
+		var text := friendly("invite_gone")
+		if not app.invite_link.has("problem"):
+			text = "%s invited you to \"%s\". Make an account or sign in to join." % [app.invite_link.by, app.invite_link.group]
+		var invited := UiKit.label(text, 18)
+		invited.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		p.add_child(invited)
+		_content.add_child(p)
 	_content.add_child(UiKit.spacer(20))
 
 	var online := app.sync.is_online()
@@ -91,6 +102,13 @@ func refresh() -> void:
 		var wait := UiKit.label("Finish signing in with Google in your browser, then come back here.", 17)
 		wait.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_content.add_child(wait)
+		if app.sign_in_code() != "":
+			var code := UiKit.label("If it asks for a code: " + app.sign_in_code(), 20)
+			code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_content.add_child(code)
+			var warn := UiKit.label("Don't share this code with anyone.", 14, UiKit.MUTED)
+			warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_content.add_child(warn)
 		_wait_status = UiKit.label("", 14, UiKit.MUTED)
 		_wait_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_content.add_child(_wait_status)
@@ -100,10 +118,19 @@ func refresh() -> void:
 			refresh())
 		_content.add_child(cancel)
 	else:
-		var google := UiKit.button("Sign in with Google", true)
+		var google := UiKit.google_button("Continue with Google")
 		google.disabled = not online or not google_ok
 		google.pressed.connect(_google)
 		_content.add_child(google)
+		if online and app.has_passwords():
+			var known_email := str(app.session.user.get("email", ""))
+			var password := UiKit.button("Sign in with email and password")
+			UiKit.set_icon(password, UiKit.ICON_EMAIL, UiKit.TEXT)
+			password.pressed.connect(func(): nav.push(PasswordScreen.make(PasswordScreen.IN, known_email)))
+			_content.add_child(password)
+			var fresh := UiKit.link_button("New here? Create an account")
+			fresh.pressed.connect(func(): nav.push(PasswordScreen.make(PasswordScreen.NEW)))
+			_content.add_child(fresh)
 		if not online:
 			_content.add_child(UiKit.label("Can't reach the server. Signing in needs a connection.", 15, UiKit.MUTED))
 		elif not google_ok:
@@ -125,6 +152,10 @@ func refresh() -> void:
 	var privacy := UiKit.link_button("Privacy policy", UiKit.MUTED)
 	privacy.pressed.connect(func(): ClientApp.open_external(app.site_url("privacy.html")))
 	_content.add_child(privacy)
+	_content.add_child(UiKit.label("By signing in you agree to the terms of use.", 13, UiKit.MUTED))
+	var terms := UiKit.link_button("Terms of use", UiKit.MUTED)
+	terms.pressed.connect(func(): ClientApp.open_external(app.site_url("terms.html")))
+	_content.add_child(terms)
 	var known := str(app.session.user.get("email", ""))
 	if known != "":
 		_content.add_child(UiKit.label("Your session ended. Sign in again as %s to pick up where you left off." % known, 15, UiKit.MUTED))

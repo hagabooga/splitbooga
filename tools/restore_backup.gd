@@ -1,6 +1,7 @@
 extends SceneTree
 ## Restores a backup made by the server (see server/backup.gd):
-##   BACKUP_PASSWORD=... godot --headless --path . -s res://tools/restore_backup.gd -- --file=<backup.sbk> [--data=user://server]
+##   BACKUP_PASSWORD=... godot --headless --path . -s res://tools/restore_backup.gd -- --file=<backup.bwb> [--data=user://server]
+## (Backups from before the rename, splitbooga-*.sbk, restore the same way.)
 ## ("run restore" does this for you.) The server must be stopped. The current
 ## data folder is kept as <data>.before-restore-<time>; the restored database
 ## gets a new server id, so every device downloads its data again.
@@ -11,6 +12,11 @@ func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--") and a.contains("="):
 			args[a.substr(2, a.find("=") - 2)] = a.substr(a.find("=") + 1)
+	# The data folder of the app's old name first, so its data is what's set aside.
+	if not preload("res://main.gd").move_old_data().is_empty():
+		print("Couldn't move the old data folder's contents (is the old server still running?).")
+		quit(1)
+		return
 	var file := str(args.get("file", ""))
 	var data := ProjectSettings.globalize_path(str(args.get("data", "user://server")))
 	var password := OS.get_environment("BACKUP_PASSWORD")

@@ -190,7 +190,7 @@ func _fill(c: Container) -> void:
 			var payment: Dictionary = t
 			card.pressed.connect(func(): nav.push(SettleScreen.make(scope, payment)))
 			c.add_child(card)
-			if t.to == mine and t.from != mine:
+			if t.to == mine and t.from != mine and Merge.value(l.store.get_row(t.from), "user_id") != null:  # (someone who hasn't joined can't be reached)
 				var remind := UiKit.link_button("Remind %s" % from_name)
 				remind.alignment = HORIZONTAL_ALIGNMENT_RIGHT
 				remind.pressed.connect(func(): send_reminder(scope, str(payment.from)))
@@ -207,7 +207,11 @@ func _fill(c: Container) -> void:
 			var card := UiKit.card_button(64)
 			UiKit.card_row(card, rname, "Every %s · next on %s" % [every, UiKit.short_date(next)], Money.format(rfin.amount, rfin.currency), UiKit.TEXT)
 			var rid: String = rule.id
-			card.pressed.connect(func(): nav.push(ExpenseEditScreen.make_rule(scope, rid)))
+			if l.can_change(rule):
+				card.pressed.connect(func(): nav.push(ExpenseEditScreen.make_rule(scope, rid)))
+			else:
+				var by := l.who(scope, l.author_of(rule))
+				card.pressed.connect(func(): alert(rname, "%s set this up to repeat. Only they can change it or stop it." % by))
 			c.add_child(card)
 
 	var people := UiKit.expand(UiKit.button("People (%d)" % l.members(scope).size()))
@@ -260,9 +264,16 @@ func _settlement_card(s: Dictionary) -> Button:
 	var card := UiKit.card_button(64)
 	UiKit.card_row(card, text, sub, Money.format(fin.amount, fin.currency), UiKit.TEXT)
 	var id: String = s.id
-	card.pressed.connect(func():
-		confirm("Payment", "%s\n%s on %s.\n\nDelete this payment?" % [text, Money.format(fin.amount, fin.currency), UiKit.short_date(str(Merge.value(s, "date")))],
-			"Delete", func():
+	var about := "%s\n%s on %s." % [text, Money.format(fin.amount, fin.currency), UiKit.short_date(str(Merge.value(s, "date")))]
+	var author := l.author_of(s)
+	if author != "":
+		var by := l.who(scope, author)
+		about += "\nRecorded by %s." % ("you" if by == "You" else by)
+	if l.can_change(s):
+		card.pressed.connect(func():
+			confirm("Payment", about + "\n\nDelete this payment?", "Delete", func():
 				ledger().delete_settlement(id)
 				react("sad")))
+	else:
+		card.pressed.connect(func(): alert("Payment", about + " Only they can delete it."))
 	return card

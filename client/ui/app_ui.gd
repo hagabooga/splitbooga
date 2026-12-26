@@ -19,7 +19,8 @@ var _last_focus: Control
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	UiKit.set_dark(_wants_dark())
+	_shown_dark = system_dark()
+	UiKit.set_palette(Themes.palette(theme_choice(), _shown_dark))
 	theme = UiKit.make_theme()
 	get_tree().set_quit_on_go_back(false)
 	get_tree().node_added.connect(_on_node_added)
@@ -33,6 +34,10 @@ func _ready() -> void:
 	app.signed_out.connect(func(): reset_to(SignInScreen.new()))
 	app.profile_changed.connect(_on_profile_changed)
 	app.data_changed.connect(func(_scopes): _refresh_top())
+	app.invites_changed.connect(func():
+		if current() is GroupsScreen or current() is SignInScreen:
+			_refresh_top())
+	app.invites_done.connect(_on_invites_done)
 	app.sync.status_changed.connect(func(_s):
 		_update_status()
 		var top := current()
@@ -41,51 +46,193 @@ func _ready() -> void:
 	app.sync.op_rejected.connect(func(op: Dictionary, reason: String):
 		toast("The server didn't accept a change to a %s: %s" % [op.get("type", "item"), Screen.friendly(reason.get_slice(":", 0))], 5.0, "pout"))
 	reset_to(_home() if app.is_signed_in() else SignInScreen.new())
+	if ClientApp.was_repaired():
+		toast("Repaired: the app was downloaded again and restarted.", 6.0, "wave")
 
 
-# ================================================================ light / dark
+# ================================================================ themes
 
 const SETTINGS_FILE := "user://settings.cfg"
 var _bg: ColorRect
 var _bar: PanelContainer
+var _sync_bar: SyncBar     # the loading bar under the top bar while syncing
 
 
-## "dark" (the default), "light" or "system" (this device's choice).
+## "system" (this device's choice, the default), "dark", "light" or
+## "custom:<id>" (a theme made on this device, see Themes).
 func theme_choice() -> String:
-	var cfg := ConfigFile.new()
-	cfg.load(SETTINGS_FILE)
-	return str(cfg.get_value("ui", "theme", "dark"))
+	return Themes.choice()
 
 
-## Saves the choice and redraws everything in it (staying on the Account screen).
+## Saves the choice and puts it on everything, in place (see apply_theme).
 func set_theme_choice(choice: String) -> void:
-	var cfg := ConfigFile.new()
-	cfg.load(SETTINGS_FILE)
-	cfg.set_value("ui", "theme", choice)
-	cfg.save(SETTINGS_FILE)
-	UiKit.set_dark(_wants_dark())
+	Themes.set_choice(choice)
+	apply_theme()
+
+
+## Colours everything in the chosen theme where it is: the open screens are
+## built again in it, so you stay on the screen you were on.
+func apply_theme() -> void:
+	_shown_dark = system_dark()
+	UiKit.set_palette(Themes.palette(theme_choice(), _shown_dark))
 	theme = UiKit.make_theme()
 	_bg.color = UiKit.BG
 	_bar.add_theme_stylebox_override("panel", _bar_style())
+	_color_bar_text()
+	_sync_bar.color = UiKit.ACCENT_2
+	_fill_install_banner()
 	if _toast:
 		_toast.add_theme_stylebox_override("panel", UiKit.box(UiKit.TOAST, 12, 14))
-	if app.is_signed_in():
-		reset_to(_home())
-		push(AccountScreen.new())
-	else:
-		reset_to(SignInScreen.new())
+		_toast_label.add_theme_color_override("font_color", UiKit.TOAST_TEXT)
+	for s in _stack:
+		s.restyle()
+	update_bar()
 
 
-func _wants_dark() -> bool:
-	match theme_choice():
-		"dark":
-			return true
-		"light":
-			return false
-	# System: the phone's / browser's / computer's setting.
+## Writing on the top bar, in the theme's colour for text on the accent.
+func _color_bar_text() -> void:
+	for b in [_back, _action]:
+		for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+			b.add_theme_color_override(state, UiKit.ON_ACCENT)
+	_title.add_theme_color_override("font_color", UiKit.ON_ACCENT)
+	_status.add_theme_color_override("font_color", Color(UiKit.ON_ACCENT, 0.85))
+
+
+## Whether this device prefers dark (for "Same as this device").
+## (Asked as text: JavaScriptBridge.eval gives a JavaScript true/false back as
+## the number 1/0, and comparing that with a bool is an error that stopped
+## every theme change in browsers.)
+func system_dark() -> bool:
+	if _system_dark_probe.is_valid():
+		return _system_dark_probe.call()
 	if OS.has_feature("web"):
-		return JavaScriptBridge.eval("window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches", true) == true
+		return str(JavaScriptBridge.eval("(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'", true)) == "dark"
 	return DisplayServer.is_dark_mode_supported() and DisplayServer.is_dark_mode()
+
+
+const SYSTEM_CHECK_MS := 1000
+var _system_dark_probe := Callable()  # tests: func() -> bool
+var _shown_dark := true               # what "system" was when last applied
+var _next_system_check_ms := 0
+
+
+## "Same as this device" follows along when the device switches between dark
+## and light. Not while something is being typed in (screens are built again,
+## which would empty a form): it waits until that screen is closed.
+func _follow_system() -> void:
+	var now := Time.get_ticks_msec()
+	if now < _next_system_check_ms:
+		return
+	_next_system_check_ms = now + SYSTEM_CHECK_MS
+	if theme_choice() != "system" or system_dark() == _shown_dark:
+		return
+	for s in _stack:
+		if not (s is SignInScreen) and _has_field(s):
+			return
+	apply_theme()
+
+
+func _has_field(n: Node) -> bool:
+	if n is LineEdit or n is TextEdit:
+		return true
+	for c in n.get_children():
+		if _has_field(c):
+			return true
+	return false
+
+
+## Invites sent while a group was made. What went wrong is on that screen; if
+## it has been closed meanwhile, it's said here.
+func _on_invites_done(scope: String, sent: Array, left: Array) -> void:
+	var names := func(list: Array) -> String: return ", ".join(list.map(func(p): return p.name))
+	var top := current()
+	if left.is_empty():
+		toast("Invite%s sent to %s." % ["" if sent.size() == 1 else "s", names.call(sent)], 5.0, "wave")
+	elif not (top is NewGroupScreen and top.scope == scope):
+		toast("Not invited: %s. %s You can try again under People in the group." % [names.call(left), Screen.friendly(left[0].error)], 8.0, "pout")
+
+
+# ================================================================ install banner (web)
+
+const INSTALL_CHECK_MS := 1000
+var _install_probe := Callable()  # tests: func() -> String
+var _install_box: PanelContainer
+var _install_how := ""            # what the banner shows now ("" = no banner)
+var _install_later := false       # "Not now": until the app is opened again
+var _next_install_check_ms := 0
+
+
+## How this browser tab can become an installed app: "prompt" (the browser can
+## ask), "ios" / "menu" (by hand), or "" (installed already, or it can't).
+func install_state() -> String:
+	if _install_probe.is_valid():
+		return _install_probe.call()
+	if not OS.has_feature("web"):
+		return ""
+	return str(JavaScriptBridge.eval("window.__sbInstall ? window.__sbInstall.state() : ''", true))
+
+
+var _where_probe := Callable()    # tests: func() -> String
+
+## Where this runs, for the instructions: "app" (installed), "tab" (a browser)
+## or "done" (installed from this tab just now), then ":ios", ":android" or ":desktop".
+func install_where() -> String:
+	if _where_probe.is_valid():
+		return _where_probe.call()
+	if not OS.has_feature("web"):
+		return ""
+	return str(JavaScriptBridge.eval("window.__sbInstall ? window.__sbInstall.where() : ''", true))
+
+
+## Opens the browser's own install prompt (when install_state() is "prompt").
+func ask_to_install() -> void:
+	JavaScriptBridge.eval("window.__sbInstall && window.__sbInstall.prompt();", true)
+	_next_install_check_ms = 0
+
+
+## In a browser tab: a banner under the top bar, every time the app is
+## opened, until it's installed.
+func _update_install_banner() -> void:
+	var now := Time.get_ticks_msec()
+	if now < _next_install_check_ms:
+		return
+	_next_install_check_ms = now + INSTALL_CHECK_MS
+	var how := "" if _install_later or current() is ReinstallScreen else install_state()
+	if how != _install_how:
+		_install_how = how
+		_fill_install_banner()
+
+
+func _fill_install_banner() -> void:
+	if _install_box == null:
+		return
+	for c in _install_box.get_children():
+		_install_box.remove_child(c)
+		c.queue_free()
+	_install_box.visible = _install_how != ""
+	if _install_how == "":
+		return
+	_install_box.add_theme_stylebox_override("panel", UiKit.box(UiKit.ACCENT_SOFT, 0, 14))
+	var text := "Install Boogawise: it opens from your home screen, works offline and can send you notifications."
+	match _install_how:
+		"ios":
+			text = "Install Boogawise: tap Share, then \"Add to Home Screen\". It then works offline and can send you notifications."
+		"menu":
+			text = "Install Boogawise: open your browser's menu, then \"Install\" or \"Add to Home screen\". It then works offline and can send you notifications."
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	col.add_child(UiKit.label(text, 15, UiKit.TEXT))
+	var later := UiKit.button("Not now")
+	later.pressed.connect(func():
+		_install_later = true
+		_next_install_check_ms = 0)
+	if _install_how == "prompt":
+		var go := UiKit.button("Install", true)
+		go.pressed.connect(ask_to_install)
+		col.add_child(UiKit.hrow([UiKit.expand(go), UiKit.expand(later)]))
+	else:
+		col.add_child(later)
+	_install_box.add_child(col)
 
 
 # ================================================================ mascot
@@ -256,6 +403,8 @@ func _process(_delta: float) -> void:
 	_update_status()
 	_follow_keyboard()
 	_watch_typing()
+	_follow_system()
+	_update_install_banner()
 
 
 ## Godot doesn't move the UI for the phone's on-screen keyboard, so pad the
@@ -308,7 +457,9 @@ func pop() -> void:
 func pop_to_root() -> void:
 	var popped := 0
 	while _stack.size() > 1:
-		_stack.pop_back().queue_free()
+		var s: Screen = _stack.pop_back()
+		s.closing()
+		s.queue_free()
 		popped += 1
 	_web_rewind(popped)
 	var top := current()
@@ -349,6 +500,7 @@ func _pop_now() -> void:
 	if _stack.size() <= 1:
 		return
 	var s: Screen = _stack.pop_back()
+	s.closing()
 	s.queue_free()
 	var top := current()
 	top.visible = true
@@ -421,6 +573,8 @@ func update_bar() -> void:
 		return
 	_title.text = top.title
 	_back.visible = _stack.size() > 1
+	if _mascot:
+		_mascot.set_ducked(not top.wants_mascot())
 	var a := top.action()
 	_action.visible = not a.is_empty()
 	if not a.is_empty():
@@ -449,7 +603,7 @@ func toast(text: String, seconds: float = 5.0, mood: String = "") -> void:
 		_toast.offset_bottom = -24
 		_toast.grow_vertical = GROW_DIRECTION_BEGIN
 		_toast.mouse_filter = MOUSE_FILTER_IGNORE
-		_toast_label = UiKit.label("", 15, Color.WHITE)
+		_toast_label = UiKit.label("", 15, UiKit.TOAST_TEXT)
 		_toast.add_child(_toast_label)
 		add_child(_toast)
 	_toast_label.text = text
@@ -507,21 +661,27 @@ func _build_shell() -> void:
 	_bar = bar
 	bar.add_theme_stylebox_override("panel", _bar_style())
 	col.add_child(bar)
+	_sync_bar = SyncBar.new()
+	_sync_bar.color = UiKit.ACCENT_2
+	col.add_child(_sync_bar)
+	_install_box = PanelContainer.new()
+	_install_box.visible = false
+	col.add_child(_install_box)
 	var bar_col := VBoxContainer.new()
 	bar_col.add_theme_constant_override("separation", 0)
 	bar.add_child(bar_col)
 	var bar_row := HBoxContainer.new()
 	bar_col.add_child(bar_row)
-	_back = UiKit.link_button("‹ Back", Color.WHITE)
+	_back = UiKit.link_button("‹ Back", UiKit.ON_ACCENT)
 	_back.pressed.connect(pop)
 	bar_row.add_child(_back)
-	_title = UiKit.line("", 22, Color.WHITE)
+	_title = UiKit.line("", 22, UiKit.ON_ACCENT)
 	_title.size_flags_horizontal = SIZE_EXPAND_FILL
 	bar_row.add_child(_title)
-	_action = UiKit.link_button("", Color.WHITE)
+	_action = UiKit.link_button("", UiKit.ON_ACCENT)
 	_action.add_theme_font_size_override("font_size", 17)
 	bar_row.add_child(_action)
-	_status = UiKit.line("", 13, Color(1, 1, 1, 0.85))
+	_status = UiKit.line("", 13, Color(UiKit.ON_ACCENT, 0.85))
 	bar_col.add_child(_status)
 
 	_holder = VBoxContainer.new()
@@ -532,27 +692,31 @@ func _build_shell() -> void:
 		_add_mascot()
 
 
-## The top bar: pink like her hoodie, with a teal edge like her skirt.
+## The top bar: pink like her hoodie.
 func _bar_style() -> StyleBoxFlat:
-	var s := UiKit.box(UiKit.ACCENT, 0, 12)
-	s.border_width_bottom = 3
-	s.border_color = UiKit.ACCENT_2
-	return s
+	return UiKit.box(UiKit.ACCENT, 0, 12)
 
 
 func _update_status() -> void:
 	if _status == null or app == null or app.sync == null:
 		return
+	# Loading: syncing, waiting for any answer from the server (saving a
+	# username, searching people, reminders, notifications...), uploading
+	# photos, or a Google sign-in in progress. Not while offline or retrying
+	# an unreachable server: a bar that never finishes would only look stuck.
+	var online := app.sync.is_online()
+	_sync_bar.set_running(app.sync.status() == "syncing" or app.sync.rpc.busy() or app.sign_in_pending()
+		or (online and app.blobs != null and app.blobs.pending_count() > 0))
 	var s := ""
 	match app.sync.status():
 		"online", "signed_out":
-			s = "● Online"
+			s = "• Online"
 		"syncing":
-			s = "↻ Syncing…"
+			s = "Syncing…"
 		"connecting":
-			s = "… Connecting"
+			s = "Connecting…"
 		_:
-			s = "○ Offline"
+			s = "Offline"
 	var pending := app.pending_count()
 	if pending > 0:
 		s += " · %d change%s not synced yet" % [pending, "" if pending == 1 else "s"]

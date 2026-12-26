@@ -29,6 +29,9 @@ var _summary: Label
 var _notes: TextEdit
 var _receipt: Variant = null
 var _receipt_box: VBoxContainer
+var _thumb: Button      # the photo shown here
+var _photo: Image            # ...as stored (shown turned as _receipt says)
+var _photo_sha := ""
 var _picker: ImagePicker
 var _orig: Dictionary = {}  # the row being edited
 
@@ -328,20 +331,36 @@ func _update_summary() -> void:
 
 func _fill_receipt() -> void:
 	clear(_receipt_box)
+	_thumb = null
 	if _receipt is Dictionary:
-		var tex := TextureRect.new()
-		tex.custom_minimum_size.y = 180
-		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		_receipt_box.add_child(tex)
+		var sha: String = _receipt.sha256
+		# The viewer turns it too; the turn comes back here when it closes
+		# (and is saved with the expense, like everything else on this screen).
+		var photo := ImageViewerScreen.photo_button(nav, 180, func():
+			return ImageViewerScreen.make(sha, Receipts.turns_of(_receipt), _turn_to))
+		photo.name = "Receipt"
+		_receipt_box.add_child(photo)
+		_thumb = photo
+		var turn := UiKit.button("Turn photo")
+		turn.name = "TurnPhoto"
+		turn.tooltip_text = "A quarter turn clockwise"
+		turn.pressed.connect(func(): _turn_to(Receipts.turns_of(_receipt) + 1))
 		var rm := UiKit.link_button("Remove photo", UiKit.DANGER)
 		rm.pressed.connect(func():
 			_receipt = null
 			_fill_receipt())
-		_receipt_box.add_child(rm)
-		var bytes: PackedByteArray = await app.blobs.fetch(_receipt.sha256)
-		if is_instance_valid(tex) and not bytes.is_empty():
-			tex.texture = Receipts.texture(bytes)
+		_receipt_box.add_child(UiKit.hrow([UiKit.expand(turn), rm]))
+		if _photo == null or _photo_sha != sha:
+			var bytes: PackedByteArray = await app.blobs.fetch(sha)
+			if not is_instance_valid(photo) or not (_receipt is Dictionary) or _receipt.sha256 != sha:
+				return
+			_photo = Receipts.decode(bytes) if not bytes.is_empty() else null
+			_photo_sha = sha if _photo else ""
+			if _photo == null:
+				ImageViewerScreen.show_photo(photo, null)
+				_receipt_box.add_child(UiKit.label("The photo isn't available yet: it's still uploading from the other device, or you're offline.", 14, UiKit.MUTED))
+				return
+		_show_thumb()
 	elif ImagePicker.is_supported():
 		var attach := UiKit.button("Attach receipt photo")
 		attach.pressed.connect(func(): _picker.pick())
@@ -351,12 +370,37 @@ func _fill_receipt() -> void:
 
 
 func _on_photo(bytes: PackedByteArray) -> void:
+	# Making it ready takes a moment on a phone: say so first.
+	clear(_receipt_box)
+	var wait := Control.new()
+	wait.custom_minimum_size.y = 180
+	Spinner.over(wait, UiKit.ACCENT)
+	_receipt_box.add_child(wait)
+	for i in 2:
+		await get_tree().process_frame
+	if not is_instance_valid(wait) or not is_inside_tree():
+		return  # the screen was closed meanwhile
 	var r := app.add_receipt_photo(bytes)
 	if not r.ok:
 		show_error("That photo couldn't be used (%s)." % r.error)
+		_fill_receipt()
 		return
 	_receipt = r.receipt
 	_fill_receipt()
+
+
+## Shows the photo turned `turns` quarter turns from how it's stored (kept
+## when the expense is saved).
+func _turn_to(turns: int) -> void:
+	if not (_receipt is Dictionary):
+		return
+	_receipt = Receipts.with_turns(_receipt, turns)
+	_show_thumb()
+
+
+func _show_thumb() -> void:
+	if _thumb and is_instance_valid(_thumb) and _photo and _receipt is Dictionary:
+		ImageViewerScreen.show_photo(_thumb, ImageTexture.create_from_image(Receipts.turned(_photo.duplicate() as Image, Receipts.turns_of(_receipt))))
 
 
 # ================================================================ save

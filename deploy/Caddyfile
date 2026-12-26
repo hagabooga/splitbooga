@@ -1,18 +1,27 @@
 # One domain serves everything; Caddy adds HTTPS automatically (Let's Encrypt).
-# Replace splitbooga.example.com with your domain (its DNS A record must point
+# Replace boogawise.example.com with your domain (its DNS A record must point
 # at this server), then:
 #   sudo cp Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
 #
-#   https://splitbooga.example.com/                       web app (Web export files)
-#   wss://splitbooga.example.com/ws                       app <-> server WebSocket
-#   https://splitbooga.example.com/auth/google/callback   Google OAuth redirect URI
+#   https://boogawise.example.com/                       web app (Web export files)
+#   wss://boogawise.example.com/ws                       app <-> server WebSocket
+#   https://boogawise.example.com/auth/google/callback   Google OAuth redirect URI
 #
-# Server env (/etc/splitbooga.env): PUBLIC_URL=https://splitbooga.example.com
-# Godot project setting splitbooga/server_url.template = wss://splitbooga.example.com/ws
+# Server env (/etc/boogawise.env): PUBLIC_URL=https://boogawise.example.com
+# Godot project setting boogawise/server_url.template = wss://boogawise.example.com/ws
 
-splitbooga.example.com {
+boogawise.example.com {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+	}
 	# App traffic -> Godot WebSocket port
 	handle /ws {
+		# The visitor's address, for the limits on wrong passwords. (Replaces
+		# whatever they put after /ws themselves. Behind another proxy, such as
+		# Cloudflare, also set Caddy's trusted_proxies and client_ip_headers.)
+		rewrite * /ws?ip={client_ip}
 		reverse_proxy 127.0.0.1:8080
 	}
 	# Google sign-in redirect + health check -> Godot HTTP port
@@ -24,13 +33,21 @@ splitbooga.example.com {
 	}
 	# Web export of the app (Project > Export > Web, copy the files here)
 	handle {
-		root * /srv/splitbooga/web
+		root * /srv/boogawise/web
 		# The big files are compressed ahead of time (run.ps1: .br / .gz next to
 		# them): served as-is, nothing is compressed per visit. Others on the fly.
 		encode zstd gzip
 		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
 		# version of the app is never mixed with old cached files.
-		header Cache-Control "no-cache"
+		header {
+			Cache-Control "no-cache"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "same-origin"
+			# The app only loads from, and only talks to, its own address; no other
+			# site can show it in a frame. (Godot's engine needs the "unsafe" ones.)
+			Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://{http.request.hostport} blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		}
 		# Copy the files with "run export" (it patches the service worker so
 		# phones switch to a new version right away).
 		file_server {

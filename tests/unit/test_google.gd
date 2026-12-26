@@ -77,7 +77,7 @@ func test_attempt_limits_and_polling() -> void:
 
 func test_id_token_checks() -> void:
 	var ok := GoogleAuth.identity_from_id_token(_jwt(_claims()), CLIENT, "n0nce")
-	eq(ok, {"sub": "google:1098765", "email": "Alice@Gmail.com", "name": "Alice A"}, "valid token")
+	eq(ok, {"sub": "google:1098765", "email": "Alice@Gmail.com", "name": "Alice A", "sure": true}, "valid token")
 	eq(GoogleAuth.identity_from_id_token(_jwt(_claims({"iss": "accounts.google.com"})), CLIENT, "n0nce").has("sub"), true, "short issuer form accepted")
 	eq(GoogleAuth.identity_from_id_token(_jwt(_claims({"email_verified": "true"})), CLIENT, "n0nce").has("sub"), true, "string 'true' accepted")
 	eq(GoogleAuth.identity_from_id_token(_jwt(_claims({"aud": "other-app"})), CLIENT, "n0nce").error, "bad_audience")

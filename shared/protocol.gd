@@ -18,6 +18,10 @@ const HELLO := "hello"
 const AUTH_GOOGLE_START := "auth.google.start"
 const AUTH_GOOGLE_POLL := "auth.google.poll"
 const AUTH_DEV := "auth.dev"  # only exists when the server runs with --dev-auth
+const PASSWORD_BEGIN := "auth.password.begin"      # {email}: what's needed to seal a password (see PasswordAuth)
+const PASSWORD_SIGN_IN := "auth.password.sign_in"  # {email, key_id, sealed}
+const PASSWORD_CODE := "auth.password.code"        # {email}: email a code to prove the address
+const PASSWORD_SET := "auth.password.set"          # {email, request_id, code, key_id, sealed}: new account or new password
 const AUTH_REFRESH := "auth.refresh"
 const AUTH_LOGOUT := "auth.logout"
 const PROFILE_SET_USERNAME := "profile.set_username"  # online only: usernames are unique
@@ -26,6 +30,11 @@ const PUSH_SUBSCRIBE := "push.subscribe"              # {endpoint, p256dh, auth}
 const PUSH_UNSUBSCRIBE := "push.unsubscribe"          # {endpoint}
 const REMIND := "group.remind"                        # {scope, member_id}: "please pay me back"
 const USERS_SEARCH := "users.search"                  # find people by username prefix
+const INVITE := "invite.send"                         # {scope, email, name} or {scope, email, member_id}: email someone an invite to a group
+const INVITE_LIST := "invite.list"                    # {token?}: the invites waiting for this account
+const INVITE_INFO := "invite.info"                    # {token}: what an invite link is for (no sign-in needed)
+const INVITE_ACCEPT := "invite.accept"                # {member_id, token?}
+const INVITE_DECLINE := "invite.decline"              # {member_id, token?}
 const CLIENT_REPORT := "client.report"                # app errors/steps -> server log (no sign-in needed)
 const SYNC_PUSH := "sync.push"
 const SYNC_PULL := "sync.pull"
@@ -37,6 +46,7 @@ const BLOB_GET := "blob.get"
 # Events
 const EVT_CHANGED := "changed"
 const EVT_AUTH_DONE := "auth.done"  # a browser sign-in started on this connection finished
+const EVT_INVITES := "invites"      # somebody just invited you: ask for invite.list
 const EVT_PROFILE := "profile"      # your account changed on another device: {"user"}
 
 # Per-op push results
@@ -51,12 +61,44 @@ static func encode(msg: Variant) -> String:
 	return JSON.stringify(msg)
 
 
-## Parses JSON text; returns null on malformed input.
-static func decode(text: String) -> Variant:
+## Nothing we send nests deeper; a message built to be thousands deep would
+## use up the call stack of whoever reads it.
+const MAX_DEPTH := 32
+
+
+## Parses JSON text; returns null on malformed (or absurdly nested) input.
+static func decode(text: String, trusted: bool = false) -> Variant:
+	if not trusted and _too_deep(text):
+		return null
 	var json := JSON.new()
 	if json.parse(text) != OK:
 		return null
 	return normalize(json.data)
+
+
+static func _too_deep(text: String) -> bool:
+	if text.count("[") + text.count("{") <= MAX_DEPTH:
+		return false
+	var depth := 0
+	var in_string := false
+	var skip := false
+	for c in text.to_utf8_buffer():
+		if skip:
+			skip = false
+		elif in_string:
+			if c == 0x5C:  # backslash
+				skip = true
+			elif c == 0x22:
+				in_string = false
+		elif c == 0x22:  # quote
+			in_string = true
+		elif c == 0x5B or c == 0x7B:  # [ {
+			depth += 1
+			if depth > MAX_DEPTH:
+				return true
+		elif c == 0x5D or c == 0x7D:  # ] }
+			depth -= 1
+	return false
 
 
 ## Recursively converts integral floats to int (JSON has no int type).

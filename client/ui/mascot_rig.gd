@@ -25,6 +25,10 @@ var _eyes := {}             # eye bone index -> its scale for a closed eye
 var _lids := {}             # eye bone index -> the eyelid drawn over it (closed / happy)
 var _lid_closed: Texture2D
 var _lid_happy: Texture2D
+var _lids_building := false
+var _left := Vector3.LEFT   # her axes in skeleton space
+var _up := Vector3.UP
+var _fwd := Vector3.FORWARD
 var _c := Quaternion.IDENTITY    # pose frame -> skeleton space
 var _ci := Quaternion.IDENTITY
 var _hips_rest := Vector3.ZERO
@@ -95,6 +99,9 @@ func _setup(scene: Node3D, ex: Dictionary) -> bool:
 	var fwd := left.cross(up).normalized()
 	up = fwd.cross(left).normalized()
 	left = up.cross(fwd).normalized()
+	_left = left
+	_up = up
+	_fwd = fwd
 	# Pose frame: she faces -Z with her left at -X (as VRM 0.x avatars rest).
 	_c = Basis(-left, up, -fwd).get_rotation_quaternion()
 	_ci = _c.inverse()
@@ -125,22 +132,40 @@ func _setup(scene: Node3D, ex: Dictionary) -> bool:
 		var parent := skeleton.get_bone_parent(h)
 		_lift = skeleton.get_bone_global_rest(parent).basis.inverse() * v if parent >= 0 else v
 
-	# Limbs resting other than in a T-pose (arms in an A-pose, an elbow bent):
-	# poses are written for a T-pose, so each arm and leg bone gets the
-	# rotation from its T-pose direction to its rest direction undone.
+	# Limbs resting other than in a T-pose (arms in an A-pose, a bent elbow or
+	# wrist): poses are written for a T-pose, so each arm and leg bone gets its
+	# rest bend undone. Joint by joint (shoulder, elbow, wrist), each relative
+	# to the bone before it, so a bent elbow unbends around its own hinge and
+	# the forearm doesn't end up twisted.
+	# A hand has no bone after it to aim by: a clearly bent (or turned) wrist
+	# at rest, like a hand holding something, is undone whole, so the hand
+	# lines up with its forearm.
 	for side in ["left", "right"]:
 		var out_dir := _c * (Vector3.LEFT if side == "left" else Vector3.RIGHT)
-		var down := _c * Vector3.DOWN
-		for chain in [[side + "UpperArm", side + "LowerArm", side + "Hand", out_dir],
-				[side + "UpperLeg", side + "LowerLeg", side + "Foot", down]]:
-			for k in 2:
-				if not bones.has(chain[k]) or not bones.has(chain[k + 1]):
-					continue
-				var from_pos := skeleton.get_bone_global_rest(bones[chain[k]]).origin
-				var rest_dir := (skeleton.get_bone_global_rest(bones[chain[k + 1]]).origin - from_pos).normalized()
-				var a := Quaternion(chain[3], rest_dir)
+		for chain in [[[side + "UpperArm", side + "LowerArm", side + "Hand"], out_dir],
+				[[side + "UpperLeg", side + "LowerLeg", side + "Foot"], _c * Vector3.DOWN]]:
+			var names: Array = chain[0]
+			var prev_dir: Vector3 = chain[1]
+			var prev_a := Quaternion.IDENTITY
+			for k in names.size():
+				if not bones.has(names[k]):
+					break
+				var g := skeleton.get_bone_global_rest(bones[names[k]])
+				if names[k].ends_with("Hand") and k > 0:
+					var wrist: Quaternion = _g[bones[names[k]]] * _g[bones[names[k - 1]]].inverse()
+					if wrist.get_angle() > deg_to_rad(15.0):
+						_a[bones[names[k]]] = wrist * prev_a
+					break
+				var dir := Vector3.ZERO
+				if k + 1 < names.size() and bones.has(names[k + 1]):
+					dir = (skeleton.get_bone_global_rest(bones[names[k + 1]]).origin - g.origin).normalized()
+				if dir == Vector3.ZERO:
+					break
+				var a := Quaternion(prev_dir, dir) * prev_a
 				if a.get_angle() > 0.03:
-					_a[bones[chain[k]]] = a
+					_a[bones[names[k]]] = a
+				prev_dir = dir
+				prev_a = a
 	# Bones without their own take the one of the humanoid bone above them.
 	for b in bones:
 		_resolve_a_up(bones[b])
@@ -158,9 +183,8 @@ func _setup(scene: Node3D, ex: Dictionary) -> bool:
 				_eyes[i] = sc
 		# Often only the irises are separate meshes and the eye whites and
 		# lashes are painted on the face: squashing the iris alone looks odd,
-		# so closed (and happy) eyes get an eyelid drawn over them.
-		if not _eyes.is_empty():
-			_make_lids(left, up, fwd, ex)
+		# so closed (and happy) eyes get an eyelid drawn over them (made by
+		# build_eyelids()).
 	return true
 
 
@@ -200,6 +224,8 @@ func set_face(weights: Dictionary) -> void:
 			var i: int = bones[b]
 			var shut := maxf(blink, float(weights.get("wink", 0.0)) if b == "rightEye" else 0.0)
 			var lid: MeshInstance3D = _lids.get(i)
+			if lid == null and _lids_building:
+				continue  # eyelids not ready yet: no blinking
 			if lid == null:  # no eyelid: squash the eye
 				skeleton.set_bone_pose_scale(i, Vector3.ONE.lerp(_eyes[i], clampf(maxf(shut, 0.6 if happy else 0.0), 0.0, 1.0)))
 				continue
@@ -211,69 +237,38 @@ func set_face(weights: Dictionary) -> void:
 			skeleton.set_bone_pose_scale(i, _eyes[i] if closed else Vector3.ONE)
 
 
-## An eyelid per eye, on her head bone, just in front of the eye (behind her
-## bangs): sized from the eye meshes. `left`/`up`/`fwd` are her axes in
-## skeleton space.
-func _make_lids(left: Vector3, up: Vector3, fwd: Vector3, ex: Dictionary) -> void:
-	var head: int = bones.get("head", -1)
-	if head < 0:
+## Builds the eyelids, a few thousand vertices a frame. Each is shaped on her
+## face around the eye (the skin under it, not her bangs: the deepest surface
+## there), so it sits on the skin from any angle instead of poking out. Call
+## once she's in the tree; she doesn't blink until it's done.
+func build_eyelids() -> void:
+	if _eyes.is_empty() or not bones.has("head") or _lids_building or not _lids.is_empty():
 		return
-	var skin := Color(str(ex.get("skin", "#fff3eb")))
-	var lash := Color(str(ex.get("lash", "#3d2433")))
-	_lid_closed = _lid_texture(skin, lash, false)
-	_lid_happy = _lid_texture(skin, lash, true)
-	var att := BoneAttachment3D.new()
-	att.bone_name = skeleton.get_bone_name(head)
-	skeleton.add_child(att)
-	var head_rest := skeleton.get_bone_global_rest(head)
+	_lids_building = true
+	@warning_ignore("unused_variable")
+	var keep := self  # the work below spans frames: stay alive until it's done, also when the screen closes
+	var tree := Engine.get_main_loop() as SceneTree
+	var head: int = bones.head
+	var eye_of := {}
 	for b in ["leftEye", "rightEye"]:
-		if not bones.has(b):
-			continue
-		var pts := _points_of(bones[b])
-		if pts.size() < 3:
-			continue
-		var lo := Vector3(INF, INF, -INF)
-		var hi := Vector3(-INF, -INF, -INF)
-		for p: Vector3 in pts:
-			var q := Vector3(p.dot(left), p.dot(up), p.dot(fwd))
-			lo = Vector3(minf(lo.x, q.x), minf(lo.y, q.y), lo.z)
-			hi = Vector3(maxf(hi.x, q.x), maxf(hi.y, q.y), maxf(hi.z, q.z))
-		# Bigger than the iris: the whites and lashes are painted around it.
-		var w := (hi.x - lo.x) * 2.05
-		var h := (hi.y - lo.y) * 1.6
-		var centre := left * (lo.x + hi.x) * 0.5 + up * ((lo.y + hi.y) * 0.5 + (hi.y - lo.y) * 0.1) + fwd * (hi.z + h * 0.03)
-		var quad := QuadMesh.new()
-		quad.size = Vector2(w, h)
-		var mat := StandardMaterial3D.new()
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		mat.albedo_texture = _lid_closed
-		var mi := MeshInstance3D.new()
-		mi.mesh = quad
-		mi.material_override = mat
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.visible = false
-		mi.transform = head_rest.affine_inverse() * Transform3D(Basis(left, up, fwd), centre)
-		att.add_child(mi)
-		_lids[bones[b]] = mi
-
-
-## Rest positions (skeleton space) of the vertices that mostly follow `bone`.
-func _points_of(bone: int) -> Array:
-	var out := []
+		if bones.has(b):
+			eye_of[bones[b]] = b
+	# 1. The head's vertices in her frame (left, up, forward), and the eyes' extents.
+	var lo := {}
+	var hi := {}
+	var surfaces := []   # [luf per vertex, on-head flags, indices]
+	var budget := 0
 	for m: MeshInstance3D in meshes:
 		if m.mesh == null or m.skin == null:
 			continue
-		var skin := m.skin
-		var bind_bone := []
+		var bind_bone := PackedInt32Array()
 		var binds: Array[Transform3D] = []
-		for i in skin.get_bind_count():
-			var bb := skin.get_bind_bone(i)
+		for i in m.skin.get_bind_count():
+			var bb := m.skin.get_bind_bone(i)
 			if bb < 0:
-				bb = skeleton.find_bone(skin.get_bind_name(i))
+				bb = skeleton.find_bone(m.skin.get_bind_name(i))
 			bind_bone.append(bb)
-			binds.append(skeleton.get_bone_global_rest(bb) * skin.get_bind_pose(i) if bb >= 0 else Transform3D.IDENTITY)
+			binds.append(skeleton.get_bone_global_rest(bb) * m.skin.get_bind_pose(i) if bb >= 0 else Transform3D.IDENTITY)
 		for s in m.mesh.get_surface_count():
 			var arr := m.mesh.surface_get_arrays(s)
 			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
@@ -282,15 +277,155 @@ func _points_of(bone: int) -> Array:
 			if verts.is_empty() or bw == null or ww == null or bw.is_empty():
 				continue
 			var per: int = bw.size() / verts.size()
+			var luf := PackedVector3Array()
+			luf.resize(verts.size())
+			var on_head := PackedByteArray()
+			on_head.resize(verts.size())
 			for v in verts.size():
 				var best := 0
 				for k in per:
 					if ww[v * per + k] > ww[v * per + best]:
 						best = k
 				var bi: int = bw[v * per + best]
-				if bi < bind_bone.size() and bind_bone[bi] == bone:
-					out.append(binds[bi] * verts[v])
-	return out
+				var bone: int = bind_bone[bi] if bi < bind_bone.size() else -1
+				if bone == head or eye_of.has(bone):
+					var p := binds[bi] * verts[v]
+					var q := Vector3(p.dot(_left), p.dot(_up), p.dot(_fwd))
+					if bone == head:
+						luf[v] = q
+						on_head[v] = 1
+					else:
+						lo[bone] = q if not lo.has(bone) else (lo[bone] as Vector3).min(q)
+						hi[bone] = q if not hi.has(bone) else (hi[bone] as Vector3).max(q)
+				budget += 1
+				if budget >= 4000:
+					budget = 0
+					await tree.process_frame
+					if not is_instance_valid(skeleton):
+						return
+			var idx = arr[Mesh.ARRAY_INDEX]
+			surfaces.append([luf, on_head, idx if idx != null else PackedInt32Array()])
+	# 2. Each eye's eyelid area (bigger than the iris: the whites and lashes
+	# are painted around it), and the face triangles under it.
+	var areas := {}
+	for e in eye_of:
+		if not lo.has(e):
+			continue
+		var a: Vector3 = lo[e]
+		var b: Vector3 = hi[e]
+		var w := (b.x - a.x) * 2.05
+		var h := (b.y - a.y) * 1.6
+		var centre := Vector2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 + (b.y - a.y) * 0.1)
+		areas[e] = {"rect": Rect2(centre - Vector2(w, h) * 0.5, Vector2(w, h)), "front": b.z, "h": h, "tris": []}
+	for sf in surfaces:
+		var luf: PackedVector3Array = sf[0]
+		var on_head: PackedByteArray = sf[1]
+		var idx: PackedInt32Array = sf[2]
+		var n := idx.size() / 3 if not idx.is_empty() else luf.size() / 3
+		for t in n:
+			var i0 := idx[t * 3] if not idx.is_empty() else t * 3
+			var i1 := idx[t * 3 + 1] if not idx.is_empty() else t * 3 + 1
+			var i2 := idx[t * 3 + 2] if not idx.is_empty() else t * 3 + 2
+			if on_head[i0] and on_head[i1] and on_head[i2]:
+				var p0 := luf[i0]
+				var p1 := luf[i1]
+				var p2 := luf[i2]
+				var box := Rect2(Vector2(p0.x, p0.y), Vector2.ZERO).expand(Vector2(p1.x, p1.y)).expand(Vector2(p2.x, p2.y))
+				for e in areas:
+					if (areas[e].rect as Rect2).grow(areas[e].h * 0.1).intersects(box, true):
+						areas[e].tris.append([p0, p1, p2])
+			budget += 1
+			if budget >= 6000:
+				budget = 0
+				await tree.process_frame
+				if not is_instance_valid(skeleton):
+					return
+	# 3. The eyelids: a grid laid on that skin, a hair in front of it.
+	var skin := Color(str(extras.get("skin", "#fff3eb")))
+	var lash := Color(str(extras.get("lash", "#3d2433")))
+	_lid_closed = _lid_texture(skin, lash, false)
+	_lid_happy = _lid_texture(skin, lash, true)
+	var att := BoneAttachment3D.new()
+	att.bone_name = skeleton.get_bone_name(head)
+	skeleton.add_child(att)
+	var to_head := skeleton.get_bone_global_rest(head).affine_inverse()
+	for e in areas:
+		var ar: Dictionary = areas[e]
+		var rect: Rect2 = ar.rect
+		var front: float = ar.front
+		var h: float = ar.h
+		var cols := 12
+		var rows := 7
+		var depth := PackedFloat32Array()
+		for r in rows:
+			for c in cols:
+				var p := Vector2(rect.position.x + rect.size.x * c / (cols - 1), rect.end.y - rect.size.y * r / (rows - 1))
+				depth.append(_skin_depth(ar.tris, p, front - h * 1.5, front + h * 0.5))
+		for i in depth.size():  # no skin there (past her face): the nearest that has
+			if is_inf(depth[i]):
+				var best := INF
+				var best_d := INF
+				for j in depth.size():
+					if not is_inf(depth[j]):
+						var d := Vector2(i % cols - j % cols, i / cols - j / cols).length()
+						if d < best_d:
+							best_d = d
+							best = depth[j]
+				depth[i] = best if not is_inf(best) else front
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for r in rows:
+			for c in cols:
+				var lu := Vector2(rect.position.x + rect.size.x * c / (cols - 1), rect.end.y - rect.size.y * r / (rows - 1))
+				st.set_uv(Vector2(float(c) / (cols - 1), float(r) / (rows - 1)))
+				st.add_vertex(to_head * (_left * lu.x + _up * lu.y + _fwd * (depth[r * cols + c] + h * 0.025)))
+		for r in rows - 1:
+			for c in cols - 1:
+				var i := r * cols + c
+				st.add_index(i)
+				st.add_index(i + 1)
+				st.add_index(i + cols)
+				st.add_index(i + 1)
+				st.add_index(i + cols + 1)
+				st.add_index(i + cols)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.albedo_texture = _lid_closed
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visible = false
+		att.add_child(mi)
+		_lids[e] = mi
+	_lids_building = false
+
+
+## The deepest (furthest back) surface at `p` (her left/up coordinates)
+## between `lo_f` and `hi_f` forward, among triangles `tris`: the skin
+## rather than hair over it. INF if none.
+static func _skin_depth(tris: Array, p: Vector2, lo_f: float, hi_f: float) -> float:
+	var best := INF
+	for t in tris:
+		var a: Vector3 = t[0]
+		var b: Vector3 = t[1]
+		var c: Vector3 = t[2]
+		var v0 := Vector2(b.x - a.x, b.y - a.y)
+		var v1 := Vector2(c.x - a.x, c.y - a.y)
+		var v2 := Vector2(p.x - a.x, p.y - a.y)
+		var den := v0.x * v1.y - v1.x * v0.y
+		if absf(den) < 1e-12:
+			continue
+		var s := (v2.x * v1.y - v1.x * v2.y) / den
+		var u := (v0.x * v2.y - v2.x * v0.y) / den
+		if s < -0.001 or u < -0.001 or s + u > 1.002:
+			continue
+		var f := a.z + s * (b.z - a.z) + u * (c.z - a.z)
+		if f >= lo_f and f <= hi_f and f < best:
+			best = f
+	return best
 
 
 ## A soft skin-coloured oval with the line of a closed eye: `◡`, or `◠` for a

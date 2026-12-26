@@ -55,6 +55,46 @@ func test_reopen_restores_everything() -> void:
 	check(s3.max_stamp() >= ops[1].hlc, "clock restorable from data")
 
 
+## Once the server has taken a change, it stays in view without waiting for
+## the pull that brings the server's copy (offline, that pull may be far off).
+func test_accepted_changes_stay_until_the_pull() -> void:
+	var d := _new_dir()
+	var h := HLC.new("dev")
+	var s := LocalStore.new()
+	s.open(d)
+	var ops := _group_ops(h)
+	for op in ops:
+		s.add_op(op)
+	var rename := Schema.make_op(ops[0].scope, "group", ops[0].id, {"name": "G2"}, h.tick())
+	s.add_op(rename)
+	var seen := []
+	var watch := func(_scopes):
+		var r := s.get_row(ops[0].id)
+		seen.append("gone" if r.is_empty() else str(Merge.value(r, "name")))
+	s.changed.connect(watch)
+	s.ack([ops[0].op_id, rename.op_id])
+	s.reject([ops[1].op_id])
+	s.changed.disconnect(watch)  # (it holds the store: a cycle otherwise)
+	eq(seen, ["G2", "G2"], "never gone or back to an old name")
+	var g := s.get_row(ops[0].id)
+	check(not g.is_empty() and not g.pending, "accepted: shown, not pending")
+	eq(Merge.value(g, "name"), "G2")
+	check(s.get_row(ops[1].id).is_empty(), "the refused one is gone")
+	var again := LocalStore.new()
+	again.open(d)
+	eq(Protocol.canonical(again.view), Protocol.canonical(s.view), "the same after a restart (journal)")
+	# The server's copy then merges in: the same stamps change nothing; newer ones win.
+	var server_row := Merge.new_row(ops[0].id, "group", ops[0].scope)
+	Merge.apply_op(server_row, ops[0])
+	Merge.apply_op(server_row, rename)
+	server_row.seq = 3
+	s.apply_pull(ops[0].scope, [server_row], [], 3)
+	eq(Merge.value(s.get_row(ops[0].id), "name"), "G2", "pull agrees")
+	Merge.apply_op(server_row, {"set": {"name": "G3"}, "hlc": h.tick()})
+	s.apply_pull(ops[0].scope, [server_row], [], 4)
+	eq(Merge.value(s.get_row(ops[0].id), "name"), "G3", "someone's newer change wins")
+
+
 func test_new_server_database_resets_confirmed_data() -> void:
 	var d := _new_dir()
 	var h := HLC.new("dev")
@@ -118,3 +158,21 @@ func test_overlay_respects_newer_server_value() -> void:
 	s.remove_scope(ops[0].scope)
 	check(s.get_row(ops[0].id).is_empty(), "removed scope purged")
 	eq(s.pending_count(), 0, "its pending ops dropped too")
+
+## Signed in before the app was renamed (session saved with the old name in
+## its key): still signed in, and saved again under the new key.
+func test_session_from_before_the_rename() -> void:
+	var d := _new_dir()
+	var old := Session.new()
+	old.load_or_init(d)
+	var f := FileAccess.open_encrypted_with_pass(d.path_join(Session.OLD_FILE), FileAccess.WRITE, old._key(Session.OLD_APP_ID))
+	f.store_var({"user": {"id": "u1", "username": "ann"}, "access": "a", "refresh": "r"}, false)
+	f.close()
+	var s := Session.new()
+	s.load_or_init(d)
+	check(s.signed_in(), "still signed in")
+	eq(s.username(), "ann", "same account")
+	check(not FileAccess.file_exists(d.path_join(Session.OLD_FILE)), "the old file is gone")
+	var again := Session.new()
+	again.load_or_init(d)
+	eq(again.username(), "ann", "saved again under the new name and key")

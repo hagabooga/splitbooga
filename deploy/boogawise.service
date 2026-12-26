@@ -1,0 +1,32 @@
+# systemd unit for the Boogawise server (Linux "Dedicated Server" export).
+# `run deploy` installs it (deploy/setup.sh); settings and secrets come from
+# /etc/boogawise.env (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, PUBLIC_URL,
+# PUSH_KEY, BACKUP_DIR, BACKUP_PASSWORD).
+
+[Unit]
+Description=Boogawise server (Godot headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=boogawise
+WorkingDirectory=/opt/boogawise
+EnvironmentFile=/etc/boogawise.env
+ExecStart=/opt/boogawise/boogawise_server.x86_64 --headless -- --server --bind=127.0.0.1 --data=/var/lib/boogawise
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+ReadWritePaths=/var/lib/boogawise /var/lib/boogawise-backups
+
+[Install]
+WantedBy=multi-user.target

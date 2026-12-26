@@ -1,10 +1,11 @@
 class_name MembersScreen
 extends Screen
-## People in a group: find and add by username, remove (when settled up).
+## People in a group: find and add by username, invite by email, remove (when settled up).
 
 var scope := ""
 var _picker: UserPicker
 var _list: VBoxContainer
+var _invite: Button
 
 
 static func make(p_scope: String) -> MembersScreen:
@@ -21,6 +22,9 @@ func build() -> void:
 		return "In group" if ledger().has_member_user(scope, str(u.id)) else ""
 	_picker.picked.connect(_add)
 	body.add_child(_picker)
+	_invite = UiKit.button("Invite by email")
+	_invite.pressed.connect(func(): nav.push(InviteScreen.make(scope)))
+	body.add_child(_invite)
 	body.add_child(error_slot())
 	body.add_child(UiKit.section("People"))
 	_list = VBoxContainer.new()
@@ -36,7 +40,9 @@ func refresh() -> void:
 		nav.pop_to_root.call_deferred()
 		return
 	rebuild(_list, _fill)
+	_invite.visible = app.can_invite_by_email()
 	if _picker:
+		_picker.invite = (func(email: String): nav.push(InviteScreen.make(scope, "", email))) if _invite.visible else Callable()
 		_picker.redraw()
 
 
@@ -65,7 +71,7 @@ func _fill(list: Container) -> void:
 		if m.get("pending", false):
 			status = "not synced yet"
 		elif Merge.value(m, "user_id") == null:
-			status = "invited by email, hasn't joined yet"  # from before usernames
+			status = "invited, hasn't joined yet"
 		if status != "":
 			info.add_child(UiKit.line(status, 14))
 		var bal_parts := []
@@ -77,6 +83,10 @@ func _fill(list: Container) -> void:
 			info.add_child(UiKit.line(", ".join(bal_parts), 14, UiKit.TEXT))
 		if not is_me:
 			var member_id: String = m.id
+			if Merge.value(m, "user_id") == null and app.can_invite_by_email():
+				var again := UiKit.link_button("Invite again")
+				again.pressed.connect(func(): nav.push(InviteScreen.make(scope, member_id)))
+				row.add_child(again)
 			var who := str(Merge.value(m, "display_name"))
 			var rm := UiKit.link_button("Remove", UiKit.DANGER)
 			rm.pressed.connect(func():
