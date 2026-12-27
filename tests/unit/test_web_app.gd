@@ -5,7 +5,8 @@ extends TestCase
 
 func test_service_worker_rules() -> void:
 	var t := FileAccess.get_file_as_string("res://run.ps1")
-	check(t.contains("all.forEach((c) => c.navigate(c.url)"), "an update reloads the open pages")
+	check(t.contains("all.forEach(reloadWhenFree)") and t.contains("client.navigate(client.url)"), "an update reloads the open pages")
+	check(t.contains("client.postMessage('sb-update'") and t.contains("e.data !== 'sb-update'") and t.contains("window.__sbBusy"), "once they say nothing is being typed")
 	check(not t.contains("Promise.all(all.map((c) => c.navigate"), "but never waits for that: it would lock up, stuck on the splash")
 	check(t.contains("if (isCacheable && response.ok)"), "error pages aren't kept as the app's files")
 	check(t.contains("const base = self.registration.scope;"), "files are recognised by address, whatever the Referrer-Policy")

@@ -27,6 +27,10 @@ static func make(p_mode: String, email: String = "") -> PasswordScreen:
 	return s
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	title = {IN: "Sign in", NEW: "Create an account", FORGOT: "New password", CHANGE: "Password"}[mode]
 	_code = null

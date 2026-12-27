@@ -130,11 +130,16 @@ func test_password_guessing() -> void:
 	eq([known.keys(), known.iterations, known.salt.length()], [unknown.keys(), unknown.iterations, unknown.salt.length()], "looks the same")
 	eq((await eve.sync.rpc.request(Protocol.PASSWORD_BEGIN, {"email": "nobody@example.com"})).r.salt, unknown.salt, "and stays the same")
 	check(known.salt != unknown.salt, "a salt per address")
+	server.security.file = LogFile.new(run_dir.path_join("security.log"))
 	for who in ["ann@example.com", "nobody@example.com"]:
 		for i in PasswordAuth.TRIES_PER_ACCOUNT:
 			eq(await _try(eve, who, "guess%d" % i), "wrong_login")
 		eq(await _try(eve, who, "right"), "too_many_tries", "enough, right or not: " + who)
 	eq(await _try(ann, "ann@example.com", "right"), "", "the owner's own device still gets in")
+	var log := FileAccess.get_file_as_string(server.security.file.path)
+	check(log.contains("127.0.0.1 | wrong password: account %s (conn " % str(server.db.user_by_email("ann@example.com").id).left(8)), "guessing is logged, with the account")
+	check(log.contains("127.0.0.1 | too many wrong passwords: ") and log.contains("127.0.0.1 | signed in: with a password (conn "), "and what came of it")
+	check(not log.contains("@") and not log.contains("guess"), "not the address or what was tried")
 	# From one place, whatever the address.
 	for i in PasswordAuth.TRIES_PER_PLACE - 2 * PasswordAuth.TRIES_PER_ACCOUNT:
 		eq(await _try(eve, "a%d@example.com" % i, "guess"), "wrong_login")

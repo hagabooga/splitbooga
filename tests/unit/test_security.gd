@@ -84,8 +84,41 @@ func test_push_addresses() -> void:
 
 
 func test_log_lines_cannot_be_forged() -> void:
-	eq(ServerRoot.one_line("ok\r\n[2026] fake\u001b[2J\u009b1m\u2028x"), "ok  [2026] fake [2J 1m x", "no new lines, no terminal codes")
-	eq(ServerRoot.one_line("Café 👍 déjà"), "Café 👍 déjà", "ordinary text stays")
+	eq(LogFile.one_line("ok\r\n[2026] fake\u001b[2J\u009b1m\u2028x"), "ok  [2026] fake [2J 1m x", "no new lines, no terminal codes")
+	eq(LogFile.one_line("Café 👍 déjà"), "Café 👍 déjà", "ordinary text stays")
+
+
+## The security log: what matters is written, floods are only counted.
+func test_security_log() -> void:
+	var path := "user://test_security_%d.log" % (randi() % 1_000_000)
+	var log := SecurityLog.new(LogFile.new(path))
+	for i in 40:
+		log.add_web("203.0.113.7", "GET /wp-%d.php?key=secret" % i, false)
+	log.add_web("203.0.113.8", "GET /\n[2026] forged", false)
+	log.add_web("203.0.113.9", "GET /", true)
+	log.add_web("2001:db8:1:2", "GET /x", false)
+	for asked in ["GET /favicon.ico", "HEAD /robots.txt", "GET /.well-known/assetlinks.json"]:
+		log.add_web("203.0.113.10", asked, false)
+	log.add_web("203.0.113.11", "POST /robots.txt", false)
+	var t := FileAccess.get_file_as_string(path)
+	eq(t.count("203.0.113.7"), SecurityLog.PER_PLACE, "the first few")
+	check(t.contains("] 203.0.113.7 | no such page: GET /wp-0.php\n") and not t.contains("secret"), "without what comes after ?")
+	check(t.contains("] 203.0.113.8 | no such page: GET / [2026] forged\n"), "one line")
+	check(t.contains("] 2001:db8:1:2::/64 | no such page: GET /x"), "an IPv6 network")
+	check(t.contains("203.0.113.9 | not through Cloudflare: GET /"), "around Cloudflare")
+	check(not t.contains("203.0.113.10") and t.contains("203.0.113.11"), "what every browser asks for isn't news")
+	log.tick(true)
+	check(FileAccess.get_file_as_string(path).contains("203.0.113.7 | no such page: 35 more in 10 minutes"), "the rest is counted")
+	# From very many addresses at once: the file stays small.
+	for i in 3000:
+		log.add("10.0.%d.%d" % [i / 250, i % 250], "wrong password")
+	t = FileAccess.get_file_as_string(path)
+	check(t.count("\n") <= SecurityLog.LINES_PER_WINDOW + 20, "a flood")
+	log.tick(true)
+	check(FileAccess.get_file_as_string(path).contains("too much to list: %d more" % (3000 + 1 - SecurityLog.LINES_PER_WINDOW)), "is counted too")  # (+ 1: the "35 more" line)
+	log.file.close()
+	DirAccess.remove_absolute(path)
+	SecurityLog.new(null).add("203.0.113.7", "logging is off")
 
 
 ## Signed access tokens: nothing in them can be changed, and they run out.
@@ -97,7 +130,9 @@ func test_access_tokens() -> void:
 	var other := Tokens.b64url(JSON.stringify({"uid": "b", "sid": "s", "exp": later}).to_utf8_buffer())
 	eq(Tokens.verify(secret, other + "." + t.get_slice(".", 1)), {}, "someone else's name, same signature")
 	eq(Tokens.verify("another secret".to_ascii_buffer(), t), {}, "another server's secret")
-	eq(Tokens.verify(secret, Tokens.sign(secret, {"uid": "a", "sid": "s", "exp": later - 120})), {}, "expired")
+	var old := Tokens.sign(secret, {"uid": "a", "sid": "s", "exp": later - 120})
+	eq(Tokens.verify(secret, old), {}, "expired")
+	eq([Tokens.is_signed(secret, old), Tokens.is_signed(secret, other + "." + t.get_slice(".", 1))], [true, false], "old isn't forged")
 	for junk in ["", ".", "a.b.c", t.get_slice(".", 0) + ".", 5, null]:
 		eq(Tokens.verify(secret, junk), {}, "junk: %s" % str(junk))
 
@@ -107,7 +142,10 @@ func test_policy_pages_match_the_code() -> void:
 	var privacy := FileAccess.get_file_as_string("res://deploy/site/privacy.html")
 	var terms := FileAccess.get_file_as_string("res://deploy/site/terms.html")
 	check(privacy.contains("keeps the newest %d" % Backup.KEEP), "backups kept")
-	check(ServerRoot.LOG_KEEP_S * 2 <= 31 * 86400 and privacy.contains("about a month at most"), "logs kept")
+	check(LogFile.KEEP_S * 2 <= 31 * 86400 and privacy.count("about a month at most") == 2, "logs kept")
+	check(privacy.contains("internet (IP) address"), "the security log has addresses")
+	check(privacy.contains("<b>Resend</b>") and privacy.contains("for %d days at most" % (Invites.TTL_S / 86400)), "email invites")
+	check(privacy.contains("password never leaves your device"), "passwords")
 	check(privacy.contains("href=\"terms.html\"") and terms.contains("href=\"privacy.html\""), "they link to each other")
 	for page in [privacy, terms]:
 		check(page.contains("{{CONTACT_EMAIL}}") and page.contains("{{UPDATED}}"), "contact and date")
@@ -122,7 +160,11 @@ func test_site_headers() -> void:
 				"X-Content-Type-Options \"nosniff\"", "Referrer-Policy", "Permissions-Policy", "-Server"]:
 			check(t.contains(h), "%s sends %s" % [path.get_file(), h])
 	var windows := FileAccess.get_file_as_string("res://deploy/Caddyfile.windows")
-	check(windows.contains("abort @elsewhere"), "only the allowed addresses (Cloudflare's, while its proxy is on)")
+	check(windows.contains("handle @elsewhere {") and windows.contains("handle_response {\n\t\t\t\t\tabort"), "only the allowed addresses (Cloudflare's, while its proxy is on)")
+	for path in ["res://deploy/Caddyfile", "res://deploy/Caddyfile.windows"]:
+		var t := FileAccess.get_file_as_string(path)
+		check(t.contains("rewrite " + SecurityLog.WEB_PATH) and t.count("header_up X-Visitor {client_ip}") == 2, "%s tells the server who asks" % path.get_file())
+		check(t.contains("file {path} {path}index.html\n"), "\"/\" is the app, not a page that doesn't exist")
 	var ignored := FileAccess.get_file_as_string("res://.gitignore")
 	for f in ["/settings.env", "*.pem", "*.key", "client_secret*.json", "*.log"]:
 		check(ignored.contains(f), "never committed: " + f)

@@ -10,6 +10,18 @@
 # Server env (/etc/boogawise.env): PUBLIC_URL=https://boogawise.example.com
 # Godot project setting boogawise/server_url.template = wss://boogawise.example.com/ws
 
+# For the server's security log: what was asked for, and from which address.
+# (Few at a time, so that a flood of these can't get in the way of sign-ins.)
+(tell_server) {
+	method GET
+	header_up -*
+	header_up X-Visitor {client_ip}
+	header_up X-Asked "{http.request.orig_method} {http.request.orig_uri}"
+	transport http {
+		max_conns_per_host 20
+	}
+}
+
 boogawise.example.com {
 	header {
 		Strict-Transport-Security "max-age=31536000"
@@ -26,7 +38,9 @@ boogawise.example.com {
 	}
 	# Google sign-in redirect + health check -> Godot HTTP port
 	handle /auth/* {
-		reverse_proxy 127.0.0.1:8081
+		reverse_proxy 127.0.0.1:8081 {
+			header_up X-Visitor {client_ip}
+		}
 	}
 	handle /healthz {
 		reverse_proxy 127.0.0.1:8081
@@ -34,24 +48,38 @@ boogawise.example.com {
 	# Web export of the app (Project > Export > Web, copy the files here)
 	handle {
 		root * /srv/boogawise/web
-		# The big files are compressed ahead of time (run.ps1: .br / .gz next to
-		# them): served as-is, nothing is compressed per visit. Others on the fly.
-		encode zstd gzip
-		# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
-		# version of the app is never mixed with old cached files.
-		header {
-			Cache-Control "no-cache"
-			X-Content-Type-Options "nosniff"
-			X-Frame-Options "DENY"
-			Referrer-Policy "same-origin"
-			# The app only loads from, and only talks to, its own address; no other
-			# site can show it in a frame. (Godot's engine needs the "unsafe" ones.)
-			Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://{http.request.hostport} blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		# Not a file of the app: goes into the security log, and is answered "not found".
+		@odd not {
+			method GET HEAD
+			# (the second one is for "/": the app's page itself)
+			file {path} {path}index.html
 		}
-		# Copy the files with "run export" (it patches the service worker so
-		# phones switch to a new version right away).
-		file_server {
-			precompressed br gzip
+		handle @odd {
+			reverse_proxy 127.0.0.1:8081 {
+				rewrite /blocked
+				import tell_server
+			}
+		}
+		handle {
+			# The big files are compressed ahead of time (run.ps1: .br / .gz next to
+			# them): served as-is, nothing is compressed per visit. Others on the fly.
+			encode zstd gzip
+			# Browsers re-check (cheaply, by ETag) before reusing a file, so a new
+			# version of the app is never mixed with old cached files.
+			header {
+				Cache-Control "no-cache"
+				X-Content-Type-Options "nosniff"
+				X-Frame-Options "DENY"
+				Referrer-Policy "same-origin"
+				# The app only loads from, and only talks to, its own address; no other
+				# site can show it in a frame. (Godot's engine needs the "unsafe" ones.)
+				Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://{http.request.hostport} blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+			}
+			# Copy the files with "run export" (it patches the service worker so
+			# phones switch to a new version right away).
+			file_server {
+				precompressed br gzip
+			}
 		}
 	}
 }

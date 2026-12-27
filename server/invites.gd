@@ -64,7 +64,7 @@ func create(uid: String, p: Dictionary) -> Dictionary:
 		if Merge.value(m, "user_id") != null:
 			return {"error": "already_in_group"}
 	else:
-		name = ServerRoot.one_line(str(p.get("name", ""))).strip_edges()
+		name = LogFile.one_line(str(p.get("name", ""))).strip_edges()
 		if Schema.validate_field("member", "display_name", name) != "":
 			return {"error": "name:bad"}
 		if sync.is_full(scope):

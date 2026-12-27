@@ -8,6 +8,10 @@ var _name: LineEdit
 var _save: Button
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	app.trace("ui: building the username screen")
 	title = "Your profile"

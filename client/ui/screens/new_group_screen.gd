@@ -18,6 +18,10 @@ var _open: Button
 var _sending := false
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	title = "New group"
 	_name = UiKit.line_edit("e.g. Lisbon trip, Flat 3B")

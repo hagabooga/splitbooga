@@ -115,7 +115,11 @@ func poll() -> void:
 
 
 static func place_of(url: String, peer: String) -> String:
-	var ip := url.get_slice("?ip=", 1).uri_decode() if url.contains("?ip=") else peer
+	return visitor(url.get_slice("?ip=", 1).uri_decode() if url.contains("?ip=") else "", peer)
+
+
+## The same for an address that Caddy passed on ("" = it didn't).
+static func visitor(ip: String, peer: String) -> String:
 	if not ip.is_valid_ip_address() or not ["127.0.0.1", "::1", "0:0:0:0:0:0:0:1"].has(peer):  # (only Caddy may say so)
 		ip = peer
 	if not ip.contains(":"):

@@ -75,6 +75,10 @@ func closing() -> void:
 		on_turned.call(view.turns)
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	vertical_scroll_mode = SCROLL_MODE_DISABLED
 	for side in ["left", "right", "top", "bottom"]:

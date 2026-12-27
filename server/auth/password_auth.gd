@@ -83,6 +83,7 @@ func begin(conn_id: int, raw_email: Variant) -> Dictionary:
 
 ## Returns AuthService's session result or {"ok": false, "code"}. "wrong_login"
 ## covers everything that isn't right: no such account, no password, wrong one.
+## ("about", the account that was tried, is for the security log only.)
 func sign_in(conn_id: int, place: String, device_id: String, p: Dictionary) -> Dictionary:
 	if not configured():
 		return _fail("passwords_off")
@@ -103,12 +104,12 @@ func sign_in(conn_id: int, place: String, device_id: String, p: Dictionary) -> D
 	var limits := {by_account: [TRIES_PER_ACCOUNT, WINDOW_MS], "day:" + by_account: [TRIES_PER_ACCOUNT_PER_DAY, 86_400_000], "place:" + place: [TRIES_PER_PLACE, WINDOW_MS]}
 	for what in limits:
 		if _count(what) >= limits[what][0]:
-			return _fail("too_many_tries")
+			return _fail("too_many_tries").merged({"about": uid})
 	var right := Tokens.constant_time_equal(_hash(str(row.get("salt", "")), proof).to_utf8_buffer(), str(row.get("hash", "-".repeat(64))).to_utf8_buffer())
 	if uid == "" or not right:
 		for what in limits:
 			_add_wrong(what, limits[what][1])
-		return _fail("wrong_login")
+		return _fail("wrong_login").merged({"about": uid})
 	_wrong.erase(by_account)
 	db.remember_device(uid, device_id)
 	return auth.open_session(uid, device_id)

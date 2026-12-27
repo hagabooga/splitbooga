@@ -24,11 +24,14 @@ ul { padding-left: 1.2rem; }
 <h2>What is stored</h2>
 <ul>
 <li><b>From your Google sign-in:</b> your email address, your name and Google's ID for your account. Boogawise only asks Google for these, never for access to your Gmail, contacts or files.</li>
+<li><b>If you sign in with your email and a password instead:</b> your email address, and a scrambled form of your password that can't be turned back into it. The password itself never leaves your device.</li>
 <li><b>Your username</b>, which you choose.</li>
 <li><b>What you add to groups:</b> group names, members, expenses, payments, comments and receipt photos.</li>
 <li><b>Sign-in sessions</b> (only scrambled versions of their tokens) and a random ID for each device you use.</li>
 <li><b>Notifications</b>, if you turn them on: the address your browser gives for them. Messages waiting to be shown are deleted after 2 days.</li>
+<li><b>Email invites:</b> the address someone types to invite a person, until that person joins or declines, or for 14 days at most. After "Don't email me again", only a scrambled form of the address, to remember that.</li>
 <li><b>Technical logs:</b> connection times, sign-in steps and app error reports, to fix problems and notice abuse. Kept for about a month at most.</li>
+<li><b>A security log:</b> the time and internet (IP) address of sign-ins and of requests the server refused, such as wrong passwords, going over a limit or asking for pages that don't exist, and which account they were about. It is only used to notice and stop attacks, and kept for about a month at most.</li>
 </ul>
 
 <h2>Who can see it</h2>
@@ -44,7 +47,7 @@ ul { padding-left: 1.2rem; }
 <h2>How it is protected</h2>
 <ul>
 <li>Everything travelling between your device and Boogawise is encrypted (HTTPS).</li>
-<li>There are no passwords to steal: Google confirms who you are. The server keeps only scrambled versions of the tokens that keep you signed in.</li>
+<li>With Google sign-in there is no password to steal: Google confirms who you are. A Boogawise password never leaves your device, and the server keeps only a scrambled form of it, and of the tokens that keep you signed in.</li>
 <li>The server checks every request: only a group's members can read or change it, and receipt photos can only be opened by members of a group they're in.</li>
 <li>Photos are saved again on your device before they're uploaded, which removes hidden details such as where they were taken.</li>
 <li>Backups are encrypted before they are copied to cloud storage.</li>
@@ -54,6 +57,7 @@ ul { padding-left: 1.2rem; }
 <h2>Other services involved</h2>
 <ul>
 <li><b>Google</b>, to sign you in.</li>
+<li><b>Resend</b>, which delivers the emails Boogawise sends: invites, sign-in codes and a notice when a password changes. It gets the address and what the email says.</li>
 <li><b>Cloudflare</b>, which looks after this site's address and may pass traffic on to the server to protect it from attacks. It then handles your IP address and the traffic on its way.</li>
 <li><b>Microsoft OneDrive</b> or similar cloud storage, for the encrypted backups. It can't read them.</li>
 <li><b>Your browser's notification service</b> (for example Google, Apple or Mozilla), if you turn notifications on. It only carries a "something changed" signal, not what changed.</li>
@@ -61,7 +65,7 @@ ul { padding-left: 1.2rem; }
 </ul>
 
 <h2>Deleting your data</h2>
-<p>In the app, go to <b>Account &rarr; Delete my account</b>. This deletes your email address, name, username, sessions and settings. Expenses and payments you took part in stay in their groups, shown as "Deleted user", so the other members' balances still add up. Your name also goes from the groups' history. Copies in backups disappear as newer backups replace them (normally within 14 days). People in your groups may still have older copies on their devices.</p>
+<p>In the app, go to <b>Account &rarr; Delete my account</b>. This deletes your email address, password, name, username, sessions and settings. Expenses and payments you took part in stay in their groups, shown as "Deleted user", so the other members' balances still add up. Your name also goes from the groups' history. Copies in backups disappear as newer backups replace them (normally within 14 days). People in your groups may still have older copies on their devices.</p>
 
 <h2>Your rights</h2>
 <p>You can see your data in the app, export a group as a spreadsheet, change your username and delete your account yourself. For anything else, such as a copy of everything kept about you or a correction, write to the address below. Depending on where you live, you may also complain to your data protection authority.</p>

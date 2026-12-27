@@ -183,7 +183,7 @@ func compose(by: String, group: String, join_url: String, stop_url: String, expi
 ## A group's name as it may appear in an email to a stranger: one short line,
 ## or "" when it could be bait (a web or email address, or a phone number).
 static func presentable(group: String) -> String:
-	var s := ServerRoot.one_line(group).strip_edges()
+	var s := LogFile.one_line(group).strip_edges()
 	if RegEx.create_from_string("(?i)(://|www\\.|@|[\\p{L}0-9-]\\.[\\p{L}]{2,})").search(s) != null:
 		return ""
 	var digits := 0

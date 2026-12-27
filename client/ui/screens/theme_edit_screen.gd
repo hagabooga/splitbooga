@@ -24,6 +24,10 @@ static func make(p_id: String = "") -> ThemeEditScreen:
 	return s
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	if not _ready_once:  # (build() runs again on a theme change: keep what's picked)
 		_ready_once = true

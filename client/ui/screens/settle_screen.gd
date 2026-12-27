@@ -20,6 +20,10 @@ static func make(p_scope: String, p_prefill: Dictionary = {}) -> SettleScreen:
 	return s
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	title = "Settle up"
 	var l := ledger()

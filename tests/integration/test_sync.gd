@@ -1381,6 +1381,58 @@ func test_install_banner() -> void:
 	ui.free()
 
 
+## A new version of the web app reloads the page: never while that would lose
+## something.
+func test_updates_wait_for_forms() -> void:
+	start_server()
+	var alice := make_client("alice")
+	var ui := _ui(alice)
+	await frames(2)
+	check(not ui.is_busy(), "sign-in page: free")
+	ui.push(PasswordScreen.make(PasswordScreen.NEW))
+	check(ui.is_busy(), "a code may be on its way")
+	ui.pop()
+	await sign_in(alice, "alice@example.com", "Alice")
+	var g := alice.ledger.create_group("Trip", "EUR")
+	check(alice.ledger.add_expense(g.scope, {"description": "Taxi", "amount": 900}).ok, "expense")
+	check(ui.is_busy(), "until it's sent")
+	check(await settle(), "synced")
+	check(not ui.is_busy(), "home: free")
+	for form in [NewGroupScreen.new(), InviteScreen.make(g.scope), ExpenseEditScreen.make(g.scope), SettleScreen.make(g.scope)]:
+		ui.push(form)
+		await frames(2)
+		check(ui.is_busy(), "%s is a form" % form.get_script().get_global_name())
+		ui.pop()
+		await frames(2)
+		check(not ui.is_busy(), "closed again")
+	# Screens with a field on them only count once something was typed.
+	ui.push(GroupScreen.make(g.scope))
+	ui.push(ExpenseScreen.make(alice.ledger.expenses(g.scope)[0].id))
+	ui.push(AccountScreen.new())
+	await frames(2)
+	check(not ui.is_busy(), "just looking (a username that's filled in isn't typing)")
+	ui.pop()
+	await frames(2)
+	var s: ExpenseScreen = ui.current()
+	s._comment.text = "Thanks"
+	check(ui.is_busy(), "a comment")
+	ui.push(AccountScreen.new())
+	check(ui.is_busy(), "also under another screen")
+	ui.pop()
+	s._comment.text = ""
+	check(not ui.is_busy(), "sent or emptied")
+	s.alert("Hello", "there")
+	check(ui.is_busy(), "a question is open")
+	ui.pop()
+	await frames(2)
+	# A change that can't get through doesn't hold updates up for good.
+	alice.ledger.create_group("Stuck", "EUR")
+	check(ui.is_busy(), "being sent")
+	ui._unsynced_since_ms -= ui.SYNC_PATIENCE_MS
+	check(alice.pending_count() == 0 or not ui.is_busy(), "long enough")
+	ui.free()
+
+
 ## Account > Reinstall: the browser's own prompt when there is one, steps for
 ## this device otherwise, and it follows along when that changes.
 func test_reinstall_screen() -> void:

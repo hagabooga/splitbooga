@@ -152,6 +152,41 @@ func _on_invites_done(scope: String, sent: Array, left: Array) -> void:
 		toast("Not invited: %s. %s You can try again under People in the group." % [names.call(left), Screen.friendly(left[0].error)], 8.0, "pout")
 
 
+# ================================================================ updates (web)
+
+const BUSY_CHECK_MS := 500
+const SYNC_PATIENCE_MS := 10_000
+var _next_busy_check_ms := 0
+var _busy_told := false
+var _unsynced_since_ms := 0
+
+
+## Whether a reload now would get in someone's way: a form is open, something
+## was typed, or a change is on its way to the server (for a moment: one that
+## can't get through is kept on the device anyway).
+func is_busy() -> bool:
+	if app.pending_count() > 0 and app.sync.is_online():
+		if _unsynced_since_ms == 0:
+			_unsynced_since_ms = Time.get_ticks_msec()
+		if Time.get_ticks_msec() - _unsynced_since_ms < SYNC_PATIENCE_MS:
+			return true
+	else:
+		_unsynced_since_ms = 0
+	return _stack.any(func(s: Screen) -> bool: return s.is_form() or s.has_dialog())
+
+
+## The page reloads into a new version of the app by itself, but not while this
+## says so (see "sb-update" in run.ps1).
+func _tell_page_busy() -> void:
+	if Time.get_ticks_msec() < _next_busy_check_ms or not OS.has_feature("web"):
+		return
+	_next_busy_check_ms = Time.get_ticks_msec() + BUSY_CHECK_MS
+	var busy := is_busy()
+	if busy != _busy_told:
+		_busy_told = busy
+		JavaScriptBridge.eval("window.__sbBusy = %s;" % str(busy), true)
+
+
 # ================================================================ install banner (web)
 
 const INSTALL_CHECK_MS := 1000
@@ -405,6 +440,7 @@ func _process(_delta: float) -> void:
 	_watch_typing()
 	_follow_system()
 	_update_install_banner()
+	_tell_page_busy()
 
 
 ## Godot doesn't move the UI for the phone's on-screen keyboard, so pad the

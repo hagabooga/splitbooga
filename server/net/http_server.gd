@@ -12,9 +12,12 @@ const REASONS := {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method 
 
 ## func(method: String, path: String, query: Dictionary, headers: Dictionary) -> Dictionary
 ## {"status": int, "type": String, "body": String, "csp"?: String}; may be a
-## coroutine. Header names are lower case.
+## coroutine. Header names are lower case; "x-visitor" is always there: the
+## visitor's address, as Caddy tells it (WsServer.visitor).
 var handler: Callable
 var post_paths: Array = []
+## func(place: String, what: String): a request nobody sensible sends.
+var on_refused := Callable()
 
 var _tcp := TCPServer.new()
 var _clients := []
@@ -72,23 +75,22 @@ func poll() -> void:
 			_serve(c, head.substr(0, end))
 		elif c.buf.size() > MAX_REQUEST_BYTES:
 			c.busy = true
+			_refuse(_headers_of(c, head), "too large")
 			_send(c, 431, "text/plain", "request too large")
 
 
 func _serve(c: Dictionary, head: String) -> void:
 	var request_line := head.get_slice("\r\n", 0).split(" ")
+	var headers := _headers_of(c, head)
 	if request_line.size() < 3:
+		_refuse(headers, "not a web request")
 		_send(c, 400, "text/plain", "bad request")
 		return
 	var method := request_line[0]
 	if method != "GET" and not (method == "POST" and post_paths.has(request_line[1].get_slice("?", 0))):
+		_refuse(headers, "%s %s" % [method, request_line[1].get_slice("?", 0)])
 		_send(c, 405, "text/plain", "method not allowed")
 		return
-	var headers := {}
-	for line in head.split("\r\n").slice(1):
-		var colon := line.find(":")
-		if colon > 0:
-			headers[line.substr(0, colon).to_lower()] = line.substr(colon + 1).strip_edges()
 	var target := request_line[1]
 	var path := target
 	var query := {}
@@ -101,6 +103,21 @@ func _serve(c: Dictionary, head: String) -> void:
 		_send(c, 500, "text/plain", "internal error")
 		return
 	_send(c, int(res.get("status", 200)), str(res.get("type", "text/plain")), res.get("body", ""), str(res.get("csp", DEFAULT_CSP)))
+
+
+func _headers_of(c: Dictionary, head: String) -> Dictionary:
+	var headers := {}
+	for line in head.split("\r\n").slice(1):
+		var colon := line.find(":")
+		if colon > 0:
+			headers[line.substr(0, colon).to_lower()] = line.substr(colon + 1).strip_edges()
+	headers["x-visitor"] = WsServer.visitor(str(headers.get("x-visitor", "")), c.peer.get_connected_host())
+	return headers
+
+
+func _refuse(headers: Dictionary, what: String) -> void:
+	if on_refused.is_valid():
+		on_refused.call(headers["x-visitor"], what)
 
 
 ## What a page of ours may load or do: nothing, unless it says otherwise.

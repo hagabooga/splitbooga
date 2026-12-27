@@ -151,7 +151,7 @@ function Patch-ServiceWorker {
 	# The reloads must NOT be waited for: they go through this same service worker,
 	# which answers nothing until it's done here. Each would wait for the other,
 	# and the app would hang on its splash (for the 5 minutes browsers allow).
-	$js = $js.Replace($cleanup, "const old = keys.filter((key) => (key.startsWith(CACHE_PREFIX) || key.startsWith('splitbooga-sw-cache-')) && key !== CACHE_NAME); return Promise.all(old.map((key) => caches.delete(key))).then(() => self.clients.claim()).then(() => (old.length > 0 ? self.clients.matchAll({ type: 'window' }) : [])).then((all) => { all.forEach((c) => c.navigate(c.url).catch(() => null)); });")
+	$js = $js.Replace($cleanup, "const old = keys.filter((key) => (key.startsWith(CACHE_PREFIX) || key.startsWith('splitbooga-sw-cache-')) && key !== CACHE_NAME); return Promise.all(old.map((key) => caches.delete(key))).then(() => self.clients.claim()).then(() => (old.length > 0 ? self.clients.matchAll({ type: 'window' }) : [])).then((all) => { all.forEach(reloadWhenFree); });")
 	# What the app keeps to start without a connection:
 	# - Godot recognises its files by the page's referrer, which a site's
 	#   Referrer-Policy can hide: then nothing is kept. By address instead.
@@ -173,6 +173,20 @@ function Patch-ServiceWorker {
 		$js = $js.Replace($fix[0], $fix[1])
 	}
 	$js = "// boogawise: updates apply at once (patched by run.ps1)`n" + $js
+	# Reloading a page under someone's hands would empty the form they're filling
+	# in. So the page is asked: it answers, and reloads itself once nothing is
+	# being typed ("sb-update" in Add-PageReporter). No answer (a page from before
+	# this existed, or one that hangs): reloaded from here.
+	$js += "`n" + @'
+// boogawise: updates wait for open forms (added by run.ps1)
+function reloadWhenFree(client) {
+	const channel = new MessageChannel();
+	let answered = false;
+	channel.port1.onmessage = () => { answered = true; };
+	client.postMessage('sb-update', [channel.port2]);
+	setTimeout(() => { if (!answered) { client.navigate(client.url).catch(() => null); } }, 2000);
+}
+'@
 	# Notifications: a push arrives empty; fetch what's waiting from the server
 	# (the subscription's secret proves which device this is) and show it,
 	# unless the app is on screen right now (it shows changes itself).
@@ -321,6 +335,27 @@ function Add-PageReporter {
 				});
 			}));
 		}).catch(function () {});  // (offline, or no room: tried again next time)
+	}
+
+	// A new version of the app is ready (the service worker says so). Reload into
+	// it, but not while the app says something is being typed or saved. Until
+	// then its files are fetched already, so it also starts without a connection.
+	var updating = false;
+	if (navigator.serviceWorker) {
+		navigator.serviceWorker.addEventListener('message', function (e) {
+			if (e.data !== 'sb-update') { return; }
+			if (e.ports[0]) { e.ports[0].postMessage('ok'); }
+			if (updating) { return; }
+			updating = true;
+			if (window.__sbBusy === undefined && !window.__sbTick) { location.reload(); return; }  // (still starting)
+			var free = 0;
+			if (window.__sbBusy) { report('update', 'waiting for an open form'); keepFiles(); }
+			setInterval(function () {
+				free = window.__sbBusy ? 0 : free + 1;
+				if (free === 4) { location.reload(); }
+			}, 500);
+		});
+		navigator.serviceWorker.startMessages();
 	}
 
 	// Watches that the engine starts and keeps drawing. It counts checks, not
@@ -997,7 +1032,7 @@ switch ($Mode.ToLower()) {
 		if (-not (Test-Path $data)) { $data = Join-Path $OldUserData "server" }  # not moved yet (see main.gd)
 		if ((Test-Path (Join-Path $data "boogawise.db")) -or (Test-Path (Join-Path $data "splitbooga.db"))) {
 			Copy-Item $data (Join-Path $b "data") -Recurse
-			Remove-Item (Join-Path $b "data\server.log*") -ErrorAction SilentlyContinue
+			Remove-Item (Join-Path $b "data\server.log*"), (Join-Path $b "data\security.log*") -ErrorAction SilentlyContinue
 		}
 
 		$tgz = Join-Path $Root "build\deploy.tgz"
@@ -1135,6 +1170,7 @@ switch ($Mode.ToLower()) {
 		Say "   - Google client has redirect URI https://$domain/auth/google/callback" Green
 		Say "   - test from a phone with Wi-Fi OFF (mobile data): https://$domain" Green
 		Say "   - keep this PC awake (Settings > Power: Sleep = Never)" Green
+		Say "  Sign-ins and refused requests: %APPDATA%\Godot\app_userdata\Boogawise\server\security.log" Green
 		Say "  Ctrl+C to stop." Green
 		Say ""
 		$script:Proxied = [bool]$proxied

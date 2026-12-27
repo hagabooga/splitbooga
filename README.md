@@ -121,6 +121,13 @@ settle up, people, activity, group settings and account.
   with Node.js (or Git's openssl) the first time.
 - `server.log` next to the database records sign-ins, errors reported by the
   apps, backups and push problems.
+- `security.log` next to it is the one to read after "did somebody try to get
+  in?": sign-ins, wrong passwords, refused requests and pages that don't exist
+  (robots looking for `/wp-login.php`), each with the internet address it came
+  from. The first 5 of a kind from one address are listed, the rest counted.
+  Caddy hands the web part to the server (`tell_server` in the Caddyfile),
+  also requests that reach this PC without going through Cloudflare. Those must
+  name the domain: plain scans of the IP address fail at HTTPS and aren't seen.
 - **Moving to a new domain** (this one moved from splitbooga.duckdns.org to
   boogawise.duckdns.org, then to boogawise.app): set DOMAIN to the new name and list the old one in
   OLD_DOMAINS. Then add `https://NEW-NAME/auth/google/callback` to the Google
@@ -390,7 +397,9 @@ fully closed. Build the web app with `run export` or `run host` (not the
 editor's Export button alone): they patch `index.service.worker.js` so that:
 
 - a new version takes over immediately and open pages reload into it (this
-  also fixes phones still on an older build: they reload once when opened);
+  also fixes phones still on an older build: they reload once when opened).
+  Not while a form is open, something is typed or a change is being sent:
+  then the page waits until that's done (`AppUi.is_busy()`);
 - the app asks for updates whenever it comes back to the foreground;
 - first visits never reload.
 
@@ -486,6 +495,8 @@ What protects people's data, and where it is tested (`tests/unit/test_security.g
 - **Outgoing calls:** push messages only go to the known push services.
 - **Limits** per account: connections, changes per hour, searches, uploads.
 - **Browser:** HTTPS only (HSTS), a content security policy, no framing.
+- **Noticing attacks:** `security.log` (see "Running it for real"). Internet
+  addresses are kept there only, without email addresses, passwords or tokens.
 - **Privacy:** photos lose their hidden details before upload, logs go after
   about a month, and deleting an account also clears the name from history.
 - The email-only developer sign-in refuses to run on a public https address.

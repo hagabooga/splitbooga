@@ -43,6 +43,29 @@ func closing() -> void:
 	pass
 
 
+## Whether leaving this screen now would lose something: always for forms (they
+## override this), otherwise once something was typed in a field. A new version
+## of the web app waits for that before it reloads the page.
+func is_form() -> bool:
+	return _typed_in(self)
+
+
+static func _typed_in(n: Node) -> bool:
+	if n is LineEdit or n is TextEdit:
+		if not n.has_meta("first_text"):
+			n.set_meta("first_text", n.text)
+		return n.text != n.get_meta("first_text")
+	for c in n.get_children():
+		if _typed_in(c):
+			return true
+	return false
+
+
+## A question (confirm(), alert()...) is open on this screen.
+func has_dialog() -> bool:
+	return get_children().any(func(n: Node) -> bool: return n is Window and n.visible)
+
+
 ## The colours changed (Account > Theme): builds the screen again in the new
 ## ones, in place and scrolled where it was. A screen holding typed-in values
 ## that build() wouldn't bring back keeps them by overriding this.

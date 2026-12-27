@@ -52,6 +52,10 @@ static func make_rule(p_scope: String, p_rule_id: String) -> ExpenseEditScreen:
 	return s
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	var l := ledger()
 	var editing := expense_id if expense_id != "" else rule_id

@@ -155,6 +155,11 @@ func verify_access(token: Variant) -> Dictionary:
 	return {"uid": p.uid, "sid": p.sid}
 
 
+## Whether this server signed the token (also one that ran out since).
+func made_here(token: Variant) -> bool:
+	return Tokens.is_signed(_secret, token)
+
+
 func logout(session_id: String) -> void:
 	db.delete_session(session_id)
 

@@ -268,17 +268,63 @@ func test_limits_per_account() -> void:
 ## Old log lines go, as the privacy policy says.
 func test_logs_are_not_kept_forever() -> void:
 	start_server({"log": true})
-	var path := run_dir.path_join("server/server.log")
-	server._age_log()
-	check(not FileAccess.file_exists(path + ".1"), "a new log stays")
-	server._log_file = null
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	f.store_line("[%s] old" % Time.get_datetime_string_from_unix_time(int(Time.get_unix_time_from_system()) - ServerRoot.LOG_KEEP_S - 60))
-	f = null
-	server._age_log()
-	check(FileAccess.file_exists(path + ".1") and not FileAccess.file_exists(path), "an old one is set aside")
-	server._log("next")
-	check(FileAccess.get_file_as_string(path).contains("next"), "and a new one started")
+	server.security.add("203.0.113.7", "something")
+	for log: LogFile in [server._log_file, server.security.file]:
+		var path := log.path
+		server._age_logs()
+		check(FileAccess.file_exists(path) and not FileAccess.file_exists(path + ".1"), "a new log stays")
+		log.close()
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		f.store_line("[%s] old" % Time.get_datetime_string_from_unix_time(int(Time.get_unix_time_from_system()) - LogFile.KEEP_S - 60))
+		f = null
+		server._age_logs()
+		check(FileAccess.file_exists(path + ".1") and not FileAccess.file_exists(path), "an old one is set aside")
+		log.add("next")
+		check(FileAccess.get_file_as_string(path).contains("next"), "and a new one started")
+		server._age_logs()
+		check(FileAccess.file_exists(path + ".1"), "until its last line is old")
+
+
+## What attempts to get in leave in security.log, and what they don't.
+func test_attempts_are_logged() -> void:
+	start_server({"log": true, "searches_per_minute": 1, "push_key": preload("res://tests/unit/test_google.gd").TEST_PUSH_KEY})
+	var alice := make_client("alice")
+	var eve := make_client("eve")
+	await frames(2)
+	await sign_in(alice, "alice@example.com", "Alice")
+	await sign_in(eve, "eve@example.com", "Eve")
+	var g := alice.ledger.create_group("Trip", "EUR")
+	check(await settle(), "synced")
+	var read := func() -> String: return FileAccess.get_file_as_string(server.security.file.path)
+	eq(read.call(), "", "ordinary use leaves nothing")
+	var thief := RpcClient.new()
+	tree.root.add_child(thief)
+	thief.open(url())
+	check(await wait_until(func(): return thief.is_open()), "open")
+	await thief.request(Protocol.SYNC_PULL, {})
+	await thief.request("admin.dump", {})
+	await thief.request(Protocol.AUTH_REFRESH, {"refresh": "made-up-token"})
+	var access: String = alice.session.access
+	await thief.request(Protocol.HELLO, {"proto": Protocol.VERSION, "device_id": "t", "access": access.get_slice(".", 0) + ".AAAA"})
+	await _call(eve, Protocol.REMIND, {"scope": g.scope, "member_id": "x"})
+	for i in 2:
+		await _call(eve, Protocol.USERS_SEARCH, {"q": "al"})
+	var via := ["X-Visitor: 203.0.113.7", "X-Asked: GET /.env?a=b"]
+	eq((await http_get("/blocked", via)).code, 404)
+	eq((await http_get("/blocked?direct", ["X-Visitor: 203.0.113.9", "X-Asked: GET /"])).code, 404)
+	eq((await http_get("/auth/admin", ["X-Visitor: 203.0.113.7"])).code, 404)
+	eq((await http_get("/auth/google/callback", ["X-Visitor: 203.0.113.7", "X-Login-Proof: nope"])).code, 200)
+	eq((await http_get("/healthz", ["X-Visitor: 203.0.113.7"], HTTPClient.METHOD_DELETE)).code, 405)
+	var t: String = read.call()
+	for line in ["127.0.0.1 | not signed in: sync.pull (conn ", "127.0.0.1 | asked for something that doesn't exist: admin.dump", "127.0.0.1 | old or unknown sign-in: ",
+			"127.0.0.1 | forged sign-in", "127.0.0.1 | asked for something that isn't theirs: ", "127.0.0.1 | over a limit: ",
+			"203.0.113.7 | no such page: GET /.env\n", "203.0.113.9 | not through Cloudflare: GET /\n", "203.0.113.7 | no such page: GET /auth/admin\n",
+			"203.0.113.7 | Google sign-in refused: ", "203.0.113.7 | bad web request: DELETE /healthz\n"]:
+		check(t.contains("] " + line), "logged: " + line.strip_edges())
+	check(t.contains(", user %s)" % eve.session.user_id().left(8)), "whose account it was")
+	check(not t.contains("made-up-token") and not t.contains("AAAA") and not t.contains("@example.com"), "no tokens or email addresses")
+	check(not FileAccess.get_file_as_string(run_dir.path_join("server/server.log")).contains("127.0.0.1"), "addresses are in this log only")
+	thief.queue_free()
 
 
 ## Uploads that aren't photos are thrown away; a device can't be taken over.

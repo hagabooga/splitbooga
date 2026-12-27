@@ -65,6 +65,7 @@ var invites: Invites
 var passwords: PasswordAuth
 var ws: WsServer
 var http: HttpServer
+var security: SecurityLog
 
 var _handlers := {}    # method -> {"fn": Callable, "auth": bool}
 var _user_conns := {}  # user_id -> {conn_id: Conn}
@@ -74,6 +75,8 @@ var _started := false
 func _init(cfg: Dictionary = {}) -> void:
 	name = "ServerRoot"
 	config.merge(cfg, true)
+	_log_file = LogFile.new(str(config.data_dir).path_join("server.log"))
+	security = SecurityLog.new(LogFile.new(str(config.data_dir).path_join("security.log")) if config.log else null)
 
 
 func start() -> Error:
@@ -104,6 +107,7 @@ func start() -> Error:
 
 	http = HttpServer.new()
 	http.handler = _on_http
+	http.on_refused = func(place: String, what: String): security.add(place, "bad web request", what)
 	err = http.listen(int(config.http_port), str(config.bind))
 	if err != OK:
 		_log("FATAL: cannot listen on http port %s (error %d)" % [config.http_port, err])
@@ -203,6 +207,7 @@ func stop() -> void:
 	_started = false
 	ws.stop()
 	http.stop()
+	security.tick(true)
 	db.close()
 
 
@@ -211,6 +216,7 @@ func _process(_delta: float) -> void:
 		ws.poll()
 		http.poll()
 		push.poll()
+		security.tick()
 		_close_idle_unauthed()
 
 
@@ -236,7 +242,7 @@ func _maintenance() -> void:
 	if emails > 0:
 		_log("took %d email address(es) out of group member records" % emails)
 	_notify(sync.take_touched(), null)
-	_age_log()
+	_age_logs()
 	db.prune()
 	blobs.prune()
 	var abandoned := sync.delete_abandoned_groups()
@@ -288,7 +294,7 @@ func _on(method: String, fn: Callable, needs_auth: bool) -> void:
 
 
 func _on_open(c: Conn) -> void:
-	_log("conn %d open from %s" % [c.id, c.ip])
+	_log("conn %d open" % c.id)
 
 
 func _on_close(c: Conn) -> void:
@@ -301,9 +307,11 @@ func _on_close(c: Conn) -> void:
 func _on_message(c: Conn, text: String) -> void:
 	var msg: Variant = Protocol.decode(text)
 	if not (msg is Dictionary) or msg.get("t") != "req" or not (msg.get("id") is int) or not (msg.get("m") is String):
+		_log_security(c, "message that isn't the app's")
 		ws.send(c, Protocol.encode(Protocol.err(-1, "bad_message")))
 		return
 	if not c.take_token(float(config.rate_per_s), float(config.rate_burst)):
+		_log_security(c, "too many requests")
 		ws.send(c, Protocol.encode(Protocol.err(msg.id, "rate_limited", "too many requests, slow down")))
 		return
 	var p: Variant = msg.get("p", {})
@@ -313,9 +321,11 @@ func _on_message(c: Conn, text: String) -> void:
 func _dispatch(c: Conn, id: int, method: String, p: Dictionary) -> void:
 	var h: Variant = _handlers.get(method)
 	if h == null:
+		_log_security(c, "asked for something that doesn't exist", method.left(40))
 		ws.send(c, Protocol.encode(Protocol.err(id, "unknown_method", method)))
 		return
 	if h.auth and c.user_id == "":
+		_log_security(c, "not signed in", method)
 		ws.send(c, Protocol.encode(Protocol.err(id, "unauthorized")))
 		return
 	var res: Variant = await h.fn.call(c, p)
@@ -325,6 +335,8 @@ func _dispatch(c: Conn, id: int, method: String, p: Dictionary) -> void:
 		_log("handler %s crashed" % method)
 		ws.send(c, Protocol.encode(Protocol.err(id, "server_error")))
 	elif res.has("__err"):
+		if SUSPECT.has(res["__err"]):
+			_log_security(c, SUSPECT[res["__err"]], str(res.get("__note", method)))
 		ws.send(c, Protocol.encode(Protocol.err(id, str(res["__err"]), str(res.get("__msg", "")))))
 	else:
 		ws.send(c, Protocol.encode(Protocol.ok(id, res)))
@@ -450,63 +462,36 @@ static func _err(code: String, msg: String = "") -> Dictionary:
 	return {"__err": code, "__msg": msg}
 
 
-var _log_file: FileAccess
-const LOG_MAX_BYTES := 5 * 1024 * 1024
+var _log_file: LogFile
 
 
-## Prints a line and appends it to <data_dir>/server.log (the previous file is
-## kept as server.log.1 once it passes LOG_MAX_BYTES).
+## Prints a line and appends it to <data_dir>/server.log.
 func _log(line: String) -> void:
-	if not config.log:
-		return
-	var text := "[%s] %s" % [Time.get_datetime_string_from_system(true), one_line(line)]
-	print(text)
-	if _log_file == null:
-		var path: String = str(config.data_dir).path_join("server.log")
-		if FileAccess.file_exists(path) and FileAccess.open(path, FileAccess.READ).get_length() > LOG_MAX_BYTES:
-			DirAccess.rename_absolute(path, path + ".1")
-		_log_file = FileAccess.open(path, FileAccess.READ_WRITE) if FileAccess.file_exists(path) else FileAccess.open(path, FileAccess.WRITE)
-		if _log_file == null:
-			return
-		_log_file.seek_end()
-	_log_file.store_line(text)
-	_log_file.flush()
+	if config.log:
+		print(_log_file.add(line))
 
 
-## Text from outside can't start a new log line or control the terminal it's
-## shown in: control characters become spaces.
-static func one_line(s: String) -> String:
-	var out := s
-	for i in s.length():
-		var u := s.unicode_at(i)
-		if u < 32 or (u >= 127 and u < 160) or u == 0x2028 or u == 0x2029:
-			out[i] = " "
-	return out
+func _age_logs() -> void:
+	if config.log:
+		_log_file.age()
+		security.file.age()
 
 
-const LOG_KEEP_S := 14 * 86400
+## Answers that go into the security log, and as what.
+const SUSPECT := {
+	"wrong_login": "wrong password", "wrong_code": "wrong emailed code", "too_many_tries": "too many wrong passwords",
+	"too_many_codes": "too many emailed codes", "try_again": "sealed password that doesn't open",
+	"bad_refresh": "old or unknown sign-in", "forbidden": "asked for something that isn't theirs",
+	"rate_limited": "over a limit", "not_a_photo": "upload that isn't a photo", "bad_mime": "upload that isn't a photo",
+}
 
 
-## Logs are kept a limited time, as the privacy policy says: a file whose
-## first line is older than LOG_KEEP_S becomes server.log.1, replacing the one
-## before (so nothing is older than twice that).
-func _age_log() -> void:
-	var path: String = str(config.data_dir).path_join("server.log")
-	if not config.log or not FileAccess.file_exists(path):
-		return
-	var f := FileAccess.open(path, FileAccess.READ)
-	var first := f.get_line() if f else ""
-	f = null
-	var since := Time.get_unix_time_from_datetime_string(first.substr(1, 19)) if first.begins_with("[2") else 0
-	if since <= 0 or Time.get_unix_time_from_system() - since < LOG_KEEP_S:
-		return
-	_log_file = null
-	DirAccess.remove_absolute(path + ".1")
-	DirAccess.rename_absolute(path, path + ".1")
+func _log_security(c: Conn, kind: String, what: String = "") -> void:
+	security.add(c.place, kind, ("%s (conn %d%s)" % [what, c.id, ", user " + _short(c.user_id) if c.user_id != "" else ""]).strip_edges())
 
 
 static func _short(id: Variant) -> String:
-	return one_line(str(id).left(8))
+	return LogFile.one_line(str(id).left(8))
 
 
 # =============================================================== RPC handlers
@@ -526,6 +511,8 @@ func _h_hello(c: Conn, p: Dictionary) -> Dictionary:
 		var a := auth.verify_access(p.access)
 		if a.is_empty():
 			res["reason"] = "invalid_or_expired"
+			if not auth.made_here(p.access):  # (an old one is nothing special)
+				_log_security(c, "forged sign-in")
 		else:
 			_bind(c, a.uid, a.sid)
 			res.authed = true
@@ -577,6 +564,7 @@ func _h_google_poll(c: Conn, p: Dictionary) -> Dictionary:
 	_log("google: poll %s from conn %d -> %s" % [login, c.id, ("error " + str(res["__err"])) if res.has("__err") else ("signed in" if first else "signed in (another copy, new session)")])
 	if not res.has("__err"):
 		res["status"] = "done"
+		_log_security(c, "signed in", "with Google")
 	return res
 
 
@@ -599,7 +587,12 @@ func _h_password_begin(c: Conn, p: Dictionary) -> Dictionary:
 func _h_password_sign_in(c: Conn, p: Dictionary) -> Dictionary:
 	var r := passwords.sign_in(c.id, c.place, _device_of(c, p), p)
 	_log("password: sign-in on conn %d: %s" % [c.id, "ok, user " + _short(r.user.id) if r.ok else r.code])
-	return _session_result(c, r)
+	var res := _session_result(c, r)
+	if r.ok:
+		_log_security(c, "signed in", "with a password")
+	else:
+		res["__note"] = "account %s" % (_short(r.about) if r.get("about", "") != "" else "that doesn't exist") if r.has("about") else "sign-in"
+	return res
 
 
 func _h_password_code(c: Conn, p: Dictionary) -> Dictionary:
@@ -620,7 +613,9 @@ func _h_password_set(c: Conn, p: Dictionary) -> Dictionary:
 				ws.close(other, 1000, "password changed")
 		_tell_password_changed(r.user.email)
 	_notify(sync.take_touched(), null)
-	return _session_result(c, r)
+	var res := _session_result(c, r)
+	_log_security(c, "signed in", "with a new password" if r.existed else "new account with a password")
+	return res
 
 
 func _tell_password_changed(email: String) -> void:
@@ -808,7 +803,9 @@ func _push_pending(query: Dictionary, headers: Dictionary) -> Dictionary:
 	var sub := db.push_sub(str(headers.get("x-push-endpoint", query.get("endpoint", ""))))
 	var given := str(headers.get("x-push-auth", query.get("auth", ""))).to_utf8_buffer()
 	var items := []
-	if not sub.is_empty() and Tokens.constant_time_equal(given, str(sub["auth"]).to_utf8_buffer()):
+	if not sub.is_empty() and not Tokens.constant_time_equal(given, str(sub["auth"]).to_utf8_buffer()):
+		security.add(headers["x-visitor"], "someone else's notifications")
+	elif not sub.is_empty():
 		for r in db.take_pushes(str(sub["endpoint"])):
 			items.append({"title": str(r["title"]), "body": str(r["body"]), "tag": str(r["tag"])})
 	return {"status": 200, "type": "application/json", "body": JSON.stringify(items)}
@@ -857,6 +854,12 @@ func _h_push(c: Conn, p: Dictionary) -> Dictionary:
 	if r.has("error"):
 		return _err(r.error)
 	_notify(sync.take_touched(), c)
+	var refused := {}
+	for x in r.results:
+		if x.status == Protocol.OP_REJECTED and not x.get("dup", false):
+			refused[x.reason] = refused.get(x.reason, 0) + 1
+	for why in refused:
+		_log_security(c, "change refused", "%s, %d times" % [why, refused[why]])
 	for op in ops:
 		if op is Dictionary and op.get("type") == "recurring":
 			add_due_recurring()  # a new rule may start in the past: catch up now
@@ -889,11 +892,16 @@ func _on_http(method: String, path: String, query: Dictionary, headers: Dictiona
 	if path == Mailer.STOP_PATH:
 		return _email_stop(method, query)
 	if path != "/auth/google/callback":
+		if path == SecurityLog.WEB_PATH:
+			security.add_web(headers["x-visitor"], str(headers.get("x-asked", "?")), query.has("direct"))
+		else:
+			security.add_web(headers["x-visitor"], "%s %s" % [method, path], false)
 		return {"status": 404, "type": "text/plain", "body": "not found"}
 	var back := google.return_url_for(str(query.get("state", "")))
 	var cb: Dictionary = await google.handle_callback(query)
 	if not cb.ok:
 		_log("google: callback %s failed: %s" % [_short(query.get("state", "")), cb.message])
+		security.add(headers["x-visitor"], "Google sign-in refused", "nobody started it, or too long ago" if back == "" else "failed")
 		return _page("Sign-in failed", cb.message, back)
 	_log("google: callback %s ok, waiting for the browser to confirm" % _short(cb.state))
 	return _confirm_page(cb.state, cb.page_token, cb.email, back)
@@ -909,6 +917,7 @@ func _google_confirm(query: Dictionary, headers: Dictionary) -> Dictionary:
 	var ok := google.confirm(state, query.get("page"), str(headers.get("x-login-proof", "")), str(query.get("code", "")))
 	if not ok.ok:
 		_log("google: confirm %s: %s" % [_short(state), ok.error])
+		security.add(headers["x-visitor"], "Google sign-in refused", "wrong code typed" if ok.error == "wrong_code" else "not the browser it was started in, or too long ago")
 		if ok.error == "wrong_code":
 			return _confirm_page(state, str(query.get("page", "")), "", back, "That's not the code. Check it in Boogawise and try again.")
 		return _page("Sign-in failed", "This sign-in link has expired. Go back to Boogawise and try again.", back)

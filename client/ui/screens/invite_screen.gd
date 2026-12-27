@@ -27,6 +27,10 @@ static func for_new_group(collect: Callable, p_email: String = "") -> InviteScre
 	return s
 
 
+func is_form() -> bool:
+	return true
+
+
 func build() -> void:
 	title = "Invite by email"
 	var who := str(Merge.value(ledger().store.get_row(member_id), "display_name")) if member_id != "" else ""

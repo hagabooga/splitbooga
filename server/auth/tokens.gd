@@ -12,20 +12,24 @@ static func sign(secret: PackedByteArray, payload: Dictionary) -> String:
 
 ## Returns the payload if the signature is valid and not expired, else {}.
 static func verify(secret: PackedByteArray, token: Variant) -> Dictionary:
-	if not (token is String):
+	if not is_signed(secret, token):
 		return {}
-	var parts: PackedStringArray = token.split(".")
-	if parts.size() != 2 or parts[0].is_empty() or parts[1].is_empty():
-		return {}
-	var mac := Crypto.new().hmac_digest(HashingContext.HASH_SHA256, secret, parts[0].to_utf8_buffer())
-	if not constant_time_equal(mac, b64url_decode(parts[1])):
-		return {}
-	var payload: Variant = Protocol.decode(b64url_decode(parts[0]).get_string_from_utf8())
+	var payload: Variant = Protocol.decode(b64url_decode(token.get_slice(".", 0)).get_string_from_utf8())
 	if not (payload is Dictionary) or not (payload.get("exp") is int):
 		return {}
 	if payload.exp < int(Time.get_unix_time_from_system()):
 		return {}
 	return payload
+
+
+static func is_signed(secret: PackedByteArray, token: Variant) -> bool:
+	if not (token is String):
+		return false
+	var parts: PackedStringArray = token.split(".")
+	if parts.size() != 2 or parts[0].is_empty() or parts[1].is_empty():
+		return false
+	var mac := Crypto.new().hmac_digest(HashingContext.HASH_SHA256, secret, parts[0].to_utf8_buffer())
+	return constant_time_equal(mac, b64url_decode(parts[1]))
 
 
 static func random_token(n_bytes: int = 32) -> String:
